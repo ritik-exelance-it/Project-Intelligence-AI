@@ -19,5 +19,4 @@ export interface DocumentCreate {
 export interface DocumentUpdate {
   title?: string;
   description?: string;
-  status?: string;
 }

@@ -19,7 +19,6 @@ export default function NewProjectPage() {
     slug: '',
     description: '',
     objectives: '',
-    status: 'active',
   });
 
   const generateSlug = (name: string) => {
@@ -55,7 +54,6 @@ export default function NewProjectPage() {
         slug: formData.slug,
         description: formData.description || undefined,
         objectives: formData.objectives || undefined,
-        status: formData.status,
       });
 
       router.push('/projects');

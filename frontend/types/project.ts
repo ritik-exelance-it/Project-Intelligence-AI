@@ -17,7 +17,6 @@ export interface ProjectCreate {
   description?: string;
   objectives?: string;
   tech_stack?: Record<string, any>;
-  status?: string;
 }
 
 export interface ProjectUpdate {
@@ -25,5 +24,4 @@ export interface ProjectUpdate {
   description?: string;
   objectives?: string;
   tech_stack?: Record<string, any>;
-  status?: string;
 }

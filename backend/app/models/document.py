@@ -1,7 +1,7 @@
 """Document database models."""
 from typing import Optional
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class DocumentBase(BaseModel):
@@ -13,14 +13,15 @@ class DocumentBase(BaseModel):
 
 class DocumentCreate(DocumentBase):
     """Document creation model."""
-    pass
+    model_config = ConfigDict(extra="forbid")
 
 
 class DocumentUpdate(BaseModel):
     """Document update model."""
+    model_config = ConfigDict(extra="forbid")
+
     title: Optional[str] = Field(None, min_length=1, max_length=500)
     description: Optional[str] = None
-    status: Optional[str] = None
 
 
 class Document(DocumentBase):

@@ -1,7 +1,7 @@
 """Project database models."""
 from typing import Optional
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ProjectBase(BaseModel):
@@ -11,26 +11,27 @@ class ProjectBase(BaseModel):
     description: Optional[str] = None
     objectives: Optional[str] = None
     tech_stack: dict = Field(default_factory=dict)
-    status: str = "active"
 
 
 class ProjectCreate(ProjectBase):
     """Project creation model."""
-    pass
+    model_config = ConfigDict(extra="forbid")
 
 
 class ProjectUpdate(BaseModel):
     """Project update model."""
+    model_config = ConfigDict(extra="forbid")
+
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     description: Optional[str] = None
     objectives: Optional[str] = None
     tech_stack: Optional[dict] = None
-    status: Optional[str] = None
 
 
 class Project(ProjectBase):
     """Project model with all fields."""
     id: str
+    status: str
     created_by: str
     created_at: datetime
     updated_at: datetime

@@ -1,7 +1,7 @@
 """Application configuration."""
 from typing import Annotated, List
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
-from pydantic import field_validator
+from pydantic import Field, field_validator
 
 
 class Settings(BaseSettings):
@@ -45,13 +45,20 @@ class Settings(BaseSettings):
     OLLAMA_EMBEDDING_MODEL: str = "nomic-embed-text"
     
     # File Upload Configuration
-    MAX_FILE_SIZE_MB: int = 50
+    MAX_FILE_SIZE_MB: int = Field(default=50, gt=0)
     ALLOWED_EXTENSIONS: str = ".pdf,.docx,.txt,.md,.xlsx,.xls,.csv"
+    DOCX_XLSX_MAX_EXPANDED_SIZE_MB: int = Field(default=200, gt=0)
+    DOCX_XLSX_MAX_ENTRIES: int = Field(default=1000, gt=0)
     
     @property
     def max_file_size_bytes(self) -> int:
         """Convert MB to bytes."""
         return self.MAX_FILE_SIZE_MB * 1024 * 1024
+
+    @property
+    def max_archive_expanded_size_bytes(self) -> int:
+        """Convert the Office archive expansion limit to bytes."""
+        return self.DOCX_XLSX_MAX_EXPANDED_SIZE_MB * 1024 * 1024
     
     @property
     def allowed_extensions_list(self) -> List[str]:

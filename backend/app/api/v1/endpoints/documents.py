@@ -6,6 +6,13 @@ from supabase import Client
 from app.api.deps import get_db, get_user
 from app.core.security import AuthUser
 from app.core.config import settings
+from app.core.file_validation import (
+    FileValidationError,
+    UploadLimitExceeded,
+    read_upload_limited,
+    validate_file_content,
+    validate_file_metadata,
+)
 from app.models.document import Document, DocumentCreate, DocumentUpdate
 from app.services.document_service import DocumentService
 from app.core.logging import get_logger
@@ -34,30 +41,38 @@ async def upload_document(
     """
     service = DocumentService(db)
     
-    # Validate file extension
-    if not file.filename:
+    filename = file.filename
+    if not filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Filename is required",
         )
-    
-    file_extension = f".{file.filename.split('.')[-1].lower()}" if "." in file.filename else ""
-    if file_extension not in settings.allowed_extensions_list:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"File type '{file_extension}' is not supported. Allowed: {', '.join(settings.allowed_extensions_list)}",
+
+    try:
+        file_extension, mime_type = validate_file_metadata(
+            filename,
+            file.content_type,
+            settings.allowed_extensions_list,
         )
-    
-    # Read file content
-    file_content = await file.read()
-    file_size = len(file_content)
-    
-    # Validate file size
-    if file_size > settings.max_file_size_bytes:
+        file_content = await read_upload_limited(file, settings.max_file_size_bytes)
+        validate_file_content(
+            file_extension,
+            file_content,
+            settings.max_archive_expanded_size_bytes,
+            settings.DOCX_XLSX_MAX_ENTRIES,
+        )
+    except UploadLimitExceeded as exc:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File size exceeds maximum allowed size of {settings.MAX_FILE_SIZE_MB}MB",
-        )
+            detail=str(exc),
+        ) from exc
+    except FileValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    file_size = len(file_content)
     
     # Compute file hash
     file_hash = service.compute_file_hash(file_content)
@@ -74,17 +89,17 @@ async def upload_document(
         # Upload file to storage
         storage_path = await service.upload_file_to_storage(
             file_content,
-            file.filename,
-            file.content_type or "application/octet-stream",
+            filename,
+            mime_type,
             document.id,
         )
         
         # Create document version
         await service.create_document_version(
             document_id=document.id,
-            filename=file.filename,
+            filename=filename,
             storage_path=storage_path,
-            mime_type=file.content_type or "application/octet-stream",
+            mime_type=mime_type,
             file_size=file_size,
             sha256_hash=file_hash,
         )
@@ -95,7 +110,7 @@ async def upload_document(
         logger.info(
             "document_uploaded",
             document_id=document.id,
-            filename=file.filename,
+            filename=filename,
             size=file_size,
             user_id=current_user.user_id,
         )

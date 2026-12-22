@@ -25,7 +25,6 @@ async def create_project(
     - **description**: Project description
     - **objectives**: Project objectives
     - **tech_stack**: Technology stack as JSON object
-    - **status**: Project status (default: active)
     """
     service = ProjectService(db)
     
