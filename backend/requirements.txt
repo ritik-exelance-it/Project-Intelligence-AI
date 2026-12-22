@@ -1,0 +1,57 @@
+# Web Framework
+fastapi
+uvicorn[standard]
+python-multipart
+
+# Supabase
+supabase
+postgrest
+
+# Authentication & Security
+pyjwt
+cryptography
+python-jose[cryptography]
+
+# Database
+psycopg2-binary
+sqlalchemy
+
+# Document Processing
+PyMuPDF
+python-docx
+openpyxl
+pandas
+markdown
+
+# AI & Embeddings
+langchain
+langchain-community
+langgraph
+httpx
+
+# Vector Search
+pgvector
+numpy
+
+# Background Workers
+celery
+redis
+
+# Utilities
+pydantic
+pydantic-settings
+python-dotenv
+tenacity
+
+# Testing
+pytest
+pytest-asyncio
+pytest-cov
+
+# Logging & Monitoring
+structlog
+
+# File validation
+python-magic-bin; sys_platform == "win32"
+python-magic; sys_platform != "win32"
+filetype

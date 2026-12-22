@@ -1,0 +1,68 @@
+"""Application configuration."""
+from typing import Annotated, List
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic import field_validator
+
+
+class Settings(BaseSettings):
+    """Application settings."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        case_sensitive=True,
+        extra="ignore",
+    )
+    
+    # Environment
+    ENVIRONMENT: str = "development"
+    
+    # API Configuration
+    API_V1_PREFIX: str = "/api/v1"
+    API_TITLE: str = "Project Intelligence AI"
+    API_VERSION: str = "1.0.0"
+    
+    # CORS
+    CORS_ORIGINS: Annotated[List[str], NoDecode] = [
+        "http://localhost:3000",
+        "http://192.168.41.175:3000",
+    ]
+    
+    @field_validator("CORS_ORIGINS", mode="before")
+    def parse_cors_origins(cls, v):
+        if isinstance(v, str):
+            return [origin.strip() for origin in v.split(",")]
+        return v
+    
+    # Supabase Configuration
+    SUPABASE_URL: str
+    SUPABASE_SERVICE_ROLE_KEY: str
+    SUPABASE_JWT_SECRET: str
+    SUPABASE_ANON_KEY: str
+    
+    # Ollama Configuration
+    OLLAMA_BASE_URL: str = "http://192.168.41.84:11434"
+    OLLAMA_CHAT_MODEL: str = "qwen3:8b"
+    OLLAMA_EMBEDDING_MODEL: str = "nomic-embed-text"
+    
+    # File Upload Configuration
+    MAX_FILE_SIZE_MB: int = 50
+    ALLOWED_EXTENSIONS: str = ".pdf,.docx,.txt,.md,.xlsx,.xls,.csv"
+    
+    @property
+    def max_file_size_bytes(self) -> int:
+        """Convert MB to bytes."""
+        return self.MAX_FILE_SIZE_MB * 1024 * 1024
+    
+    @property
+    def allowed_extensions_list(self) -> List[str]:
+        """Parse allowed extensions."""
+        return [ext.strip() for ext in self.ALLOWED_EXTENSIONS.split(",")]
+    
+    # Redis Configuration
+    REDIS_URL: str = "redis://localhost:6379/0"
+    
+    # Logging
+    LOG_LEVEL: str = "INFO"
+    
+# Required values are loaded from the backend .env; Pylance cannot infer them.
+settings = Settings()  # pyright: ignore[reportCallIssue]

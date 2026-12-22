@@ -1,0 +1,183 @@
+# ---------------------------------------------------------------------------
+# Secrets and local environment configuration
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Local credentials, certificates, and secret stores
+.secrets/
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# ---------------------------------------------------------------------------
+# JavaScript / TypeScript / Next.js
+# ---------------------------------------------------------------------------
+node_modules/
+.next/
+out/
+dist/
+build/
+*.tsbuildinfo
+next-env.d.ts
+.turbo/
+.vercel/
+.parcel-cache/
+.svelte-kit/
+.nuxt/
+.output/
+
+# Package-manager and tool caches (keep package lockfiles tracked)
+.npm/
+.pnpm-store/
+.yarn/cache/
+.yarn/unplugged/
+.yarn/install-state.gz
+.eslintcache
+.stylelintcache
+.rpt2_cache/
+.sass-cache/
+
+# ---------------------------------------------------------------------------
+# Python / FastAPI
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+.Python
+venv/
+.venv/
+env/
+ENV/
+pip-wheel-metadata/
+share/python-wheels/
+
+# Build and packaging output
+develop-eggs/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+wheels/
+var/
+*.egg
+*.egg-info/
+installed.cfg
+
+# Python tooling caches and reports
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pytype/
+.tox/
+.nox/
+.hypothesis/
+.coverage
+.coverage.*
+coverage/
+htmlcov/
+coverage.xml
+pytestdebug.log
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Jupyter
+.ipynb_checkpoints/
+
+# ---------------------------------------------------------------------------
+# Testing, profiling, and generated reports
+# ---------------------------------------------------------------------------
+test-results/
+playwright-report/
+blob-report/
+*.lcov
+*.prof
+*.profraw
+*.cover
+
+# ---------------------------------------------------------------------------
+# Supabase local development
+# Keep config.toml, migrations, tests, and seed.sql in version control.
+# ---------------------------------------------------------------------------
+supabase/.branches/
+supabase/.temp/
+.supabase/
+
+# ---------------------------------------------------------------------------
+# Local databases, uploads, and generated application data
+# ---------------------------------------------------------------------------
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.db-journal
+
+/backend/uploads/
+/backend/data/
+/uploads/
+/storage/
+/data/local/
+
+# Local AI model files can be very large; do not ignore source/config files.
+.ollama/
+ollama/models/
+*.gguf
+*.safetensors
+
+# ---------------------------------------------------------------------------
+# Docker and local runtime artifacts
+# ---------------------------------------------------------------------------
+docker-compose.override.yml
+*.pid
+*.seed
+
+# ---------------------------------------------------------------------------
+# Logs, temporary files, and caches
+# ---------------------------------------------------------------------------
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+lerna-debug.log*
+*.tmp
+*.temp
+*.swp
+*.swo
+*.bak
+*.orig
+*.old
+.cache/
+tmp/
+temp/
+
+# ---------------------------------------------------------------------------
+# IDEs and editor tooling
+# ---------------------------------------------------------------------------
+.idea/
+.vscode/
+*.sublime-workspace
+*.code-workspace
+
+# ---------------------------------------------------------------------------
+# Operating-system files
+# ---------------------------------------------------------------------------
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100/
+.Trashes/
+ehthumbs.db
+Thumbs.db
+Desktop.ini
+
