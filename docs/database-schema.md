@@ -221,12 +221,14 @@ Special indexes:
 
 ## Row Level Security (RLS)
 
-All tables have RLS enabled with policies allowing:
-- Authenticated users can read all data (MVP requirement)
-- Authenticated users can create/update resources
-- Users can update their own profiles
+All tables have RLS enabled. Authenticated users share project and document data
+as required by the MVP. Client roles cannot update profiles; trusted backend
+operations manage activation state.
 
-This provides defense-in-depth while the backend enforces authorization.
+Conversations are visible only to their owner. Messages and feedback are
+accessible only when their parent conversation belongs to the authenticated
+user. The `anon` and `authenticated` roles have no direct table privileges for
+these three chat tables; owner checks remain in RLS as defense in depth.
 
 ## Triggers
 

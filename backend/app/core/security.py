@@ -1,9 +1,12 @@
 """Authentication and security utilities."""
-from fastapi import HTTPException, Security, status
+from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 import jwt
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.core.supabase import get_supabase
+from supabase import Client
+
 logger = get_logger(__name__)
 
 security = HTTPBearer()
@@ -12,13 +15,15 @@ security = HTTPBearer()
 class AuthUser:
     """Authenticated user model."""
     
-    def __init__(self, user_id: str, email: str):
+    def __init__(self, user_id: str, email: str, is_active: bool):
         self.user_id = user_id
         self.email = email
+        self.is_active = is_active
 
 
 async def verify_token(
-    credentials: HTTPAuthorizationCredentials = Security(security)
+    credentials: HTTPAuthorizationCredentials = Security(security),
+    db: Client = Depends(get_supabase),
 ) -> AuthUser:
     """
     Verify Supabase JWT token and extract user information.
@@ -41,6 +46,8 @@ async def verify_token(
             settings.SUPABASE_JWT_SECRET,
             algorithms=["HS256"],
             audience="authenticated",
+            issuer=f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1",
+            options={"require": ["exp", "iss", "aud", "sub"]},
         )
         
         # Extract user information
@@ -61,8 +68,29 @@ async def verify_token(
                 detail="Invalid token: missing email",
             )
 
-        logger.info("token_verified", user_id=user_id, email=email)
-        return AuthUser(user_id=user_id, email=email)
+        profile_response = (
+            db.table("profiles")
+            .select("id,is_active")
+            .eq("id", user_id)
+            .limit(1)
+            .execute()
+        )
+        profiles = profile_response.data or []
+        profile = profiles[0] if profiles else None
+        is_active = profile.get("is_active") if isinstance(profile, dict) else None
+        if not isinstance(is_active, bool) or not is_active:
+            logger.warning("token_profile_missing_or_inactive", user_id=user_id)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="User account is inactive or unavailable",
+            )
+
+        logger.info("token_verified", user_id=user_id)
+        return AuthUser(
+            user_id=user_id,
+            email=email,
+            is_active=is_active,
+        )
         
     except jwt.ExpiredSignatureError:
         logger.warning("token_expired")
@@ -87,7 +115,7 @@ async def verify_token(
 
 
 async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Security(security)
+    current_user: AuthUser = Depends(verify_token),
 ) -> AuthUser:
     """Dependency to get current authenticated user."""
-    return await verify_token(credentials)
+    return current_user

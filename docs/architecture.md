@@ -133,9 +133,12 @@ User question → Next.js → FastAPI
 - Service role key kept on backend only
 
 ### Authorization
-- MVP: All authenticated users access all projects
+- Active authenticated users share access to all projects and documents
+- Conversations, messages, and feedback are private to their owner
+- The backend checks profile activation; client roles cannot change it
 - Backend enforces authenticated-user-only access
-- RLS policies as defense-in-depth
+- Owner-scoped RLS policies protect private chat data
+- Backend service-role queries for private chat data must filter by the verified JWT subject
 
 ### Data Security
 - Private Supabase Storage buckets

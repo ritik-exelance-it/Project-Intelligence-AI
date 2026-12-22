@@ -1,5 +1,5 @@
 """Authentication endpoints."""
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 from app.core.security import AuthUser, get_current_user
 from app.schemas.auth import TokenVerifyResponse, UserProfile
 
@@ -33,5 +33,5 @@ async def get_current_user_profile(
     return UserProfile(
         id=current_user.user_id,
         email=current_user.email,
-        is_active=True
+        is_active=current_user.is_active,
     )
