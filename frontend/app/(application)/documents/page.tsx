@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FileText, Upload } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { apiClient } from '@/lib/api-client';
@@ -15,36 +15,68 @@ export default function DocumentsPage() {
   const [loading, setLoading] = useState(true);
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
-  useEffect(() => {
-    loadDocuments();
-  }, []);
+  const fetchDocuments = useCallback(async () => {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session?.access_token) {
+      apiClient.setAuthToken(session.access_token);
+    }
 
-  const loadDocuments = async () => {
+    const [documentData, projectData] = await Promise.all([
+      documentsApi.list(),
+      projectsApi.list(),
+    ]);
+    return {
+      documents: documentData,
+      projectNames: Object.fromEntries(
+        projectData.map((project) => [project.id, project.name])
+      ),
+    };
+  }, [supabase]);
+
+  const applyDocuments = useCallback(
+    (result: Awaited<ReturnType<typeof fetchDocuments>>) => {
+      setDocuments(result.documents);
+      setProjectNames(result.projectNames);
+    },
+    []
+  );
+
+  const loadDocuments = useCallback(async () => {
+    setLoading(true);
     try {
-      setLoading(true);
-      
-      // Get auth token
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.access_token) {
-        apiClient.setAuthToken(session.access_token);
-      }
-      
-      const [documentData, projectData] = await Promise.all([
-        documentsApi.list(),
-        projectsApi.list(),
-      ]);
-      setDocuments(documentData);
-      setProjectNames(
-        Object.fromEntries(projectData.map((project) => [project.id, project.name]))
-      );
+      applyDocuments(await fetchDocuments());
     } catch (error) {
       console.error('Failed to load documents:', error);
     } finally {
       setLoading(false);
     }
-  };
+  }, [applyDocuments, fetchDocuments]);
+
+  useEffect(() => {
+    let active = true;
+    fetchDocuments()
+      .then((result) => {
+        if (active) {
+          applyDocuments(result);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          console.error('Failed to load documents:', error);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [applyDocuments, fetchDocuments]);
 
   const handleUploadClick = async () => {
     // For now, we'll need a project ID - in a real app you'd have a project selector

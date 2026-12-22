@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Plus, FolderOpen } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
@@ -13,39 +13,72 @@ export default function ProjectsPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [documentCounts, setDocumentCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
-  useEffect(() => {
-    loadProjects();
-  }, []);
+  const fetchProjects = useCallback(async () => {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session?.access_token) {
+      apiClient.setAuthToken(session.access_token);
+    }
 
-  const loadProjects = async () => {
-    try {
-      setLoading(true);
-      
-      // Get auth token
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.access_token) {
-        apiClient.setAuthToken(session.access_token);
-      }
-      
-      const [projectData, documentData] = await Promise.all([
-        projectsApi.list(),
-        documentsApi.list(),
-      ]);
-      setProjects(projectData);
-      setDocumentCounts(
-        documentData.reduce<Record<string, number>>((counts, document) => {
+    const [projectData, documentData] = await Promise.all([
+      projectsApi.list(),
+      documentsApi.list(),
+    ]);
+    return {
+      projects: projectData,
+      documentCounts: documentData.reduce<Record<string, number>>(
+        (counts, document) => {
           counts[document.project_id] = (counts[document.project_id] || 0) + 1;
           return counts;
-        }, {})
-      );
+        },
+        {}
+      ),
+    };
+  }, [supabase]);
+
+  const applyProjects = useCallback(
+    (result: Awaited<ReturnType<typeof fetchProjects>>) => {
+      setProjects(result.projects);
+      setDocumentCounts(result.documentCounts);
+    },
+    []
+  );
+
+  const loadProjects = useCallback(async () => {
+    setLoading(true);
+    try {
+      applyProjects(await fetchProjects());
     } catch (error) {
       console.error('Failed to load projects:', error);
     } finally {
       setLoading(false);
     }
-  };
+  }, [applyProjects, fetchProjects]);
+
+  useEffect(() => {
+    let active = true;
+    fetchProjects()
+      .then((result) => {
+        if (active) {
+          applyProjects(result);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          console.error('Failed to load projects:', error);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [applyProjects, fetchProjects]);
 
   if (loading) {
     return (

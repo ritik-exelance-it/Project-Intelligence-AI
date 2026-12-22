@@ -1,7 +1,13 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
-export async function middleware(request: NextRequest) {
+function redirectWithCookies(response: NextResponse, destination: URL) {
+  const redirect = NextResponse.redirect(destination)
+  response.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie))
+  return redirect
+}
+
+export async function proxy(request: NextRequest) {
   let response = NextResponse.next({
     request: {
       headers: request.headers,
@@ -55,21 +61,21 @@ export async function middleware(request: NextRequest) {
   )
 
   const {
-    data: { session },
-  } = await supabase.auth.getSession()
+    data: { user },
+  } = await supabase.auth.getUser()
 
   // Protect application routes
   if (request.nextUrl.pathname.startsWith('/chat') ||
       request.nextUrl.pathname.startsWith('/projects') ||
       request.nextUrl.pathname.startsWith('/documents')) {
-    if (!session) {
-      return NextResponse.redirect(new URL('/login', request.url))
+    if (!user) {
+      return redirectWithCookies(response, new URL('/login', request.url))
     }
   }
 
   // Redirect logged-in users away from login
-  if (request.nextUrl.pathname === '/login' && session) {
-    return NextResponse.redirect(new URL('/chat', request.url))
+  if (request.nextUrl.pathname === '/login' && user) {
+    return redirectWithCookies(response, new URL('/chat', request.url))
   }
 
   return response

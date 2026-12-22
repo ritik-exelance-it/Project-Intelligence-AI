@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     
     # File Upload Configuration
     MAX_FILE_SIZE_MB: int = Field(default=50, gt=0)
+    UPLOAD_RATE_LIMIT_PER_MINUTE: int = Field(default=10, ge=1)
     ALLOWED_EXTENSIONS: str = ".pdf,.docx,.txt,.md,.xlsx,.xls,.csv"
     DOCX_XLSX_MAX_EXPANDED_SIZE_MB: int = Field(default=200, gt=0)
     DOCX_XLSX_MAX_ENTRIES: int = Field(default=1000, gt=0)
