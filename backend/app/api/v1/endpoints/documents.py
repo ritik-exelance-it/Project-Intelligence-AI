@@ -14,7 +14,11 @@ from app.core.file_validation import (
     validate_file_metadata,
 )
 from app.models.document import Document, DocumentCreate, DocumentUpdate
-from app.services.document_service import DocumentService
+from app.services.document_service import (
+    DocumentService,
+    DuplicateDocumentError,
+    StorageCleanupError,
+)
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -77,6 +81,14 @@ async def upload_document(
     # Compute file hash
     file_hash = service.compute_file_hash(file_content)
     
+    try:
+        await service.ensure_unique_file_hash(project_id, file_hash)
+    except DuplicateDocumentError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
     # Create document record
     document_create = DocumentCreate(
         project_id=project_id,
@@ -84,6 +96,7 @@ async def upload_document(
         description=description,
     )
     document = await service.create_document(document_create, current_user.user_id)
+    storage_path: Optional[str] = None
     
     try:
         # Upload file to storage
@@ -118,13 +131,37 @@ async def upload_document(
         return updated_document or document
         
     except Exception as e:
-        # Clean up document if upload fails
-        await service.delete_document(document.id)
+        cleanup_paths = [storage_path] if storage_path else []
+        if isinstance(e, StorageCleanupError) and e.storage_path:
+            cleanup_paths.append(e.storage_path)
+
+        try:
+            await service.delete_document(
+                document.id,
+                extra_storage_paths=cleanup_paths,
+            )
+        except Exception as cleanup_error:
+            logger.error(
+                "document_upload_cleanup_failed",
+                error=str(cleanup_error),
+                document_id=document.id,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Upload failed and cleanup could not be completed",
+            ) from cleanup_error
+
+        if isinstance(e, DuplicateDocumentError):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(e),
+            ) from e
+
         logger.error("document_upload_failed", error=str(e), document_id=document.id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to upload document",
-        )
+        ) from e
 
 
 @router.get("", response_model=List[Document])
@@ -202,7 +239,18 @@ async def delete_document(
     """Delete a document."""
     service = DocumentService(db)
     
-    success = await service.delete_document(document_id)
+    try:
+        success = await service.delete_document(document_id)
+    except StorageCleanupError as exc:
+        logger.error(
+            "document_delete_storage_cleanup_failed",
+            error=str(exc),
+            document_id=document_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Document files could not be removed; the document record was retained",
+        ) from exc
     
     if not success:
         raise HTTPException(

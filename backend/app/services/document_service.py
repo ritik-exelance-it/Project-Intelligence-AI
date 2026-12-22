@@ -1,12 +1,25 @@
 """Document service layer."""
 from typing import List, Optional, BinaryIO
 from supabase import Client
+from postgrest.exceptions import APIError
 from app.models.document import Document, DocumentCreate, DocumentUpdate, DocumentVersion
 from app.core.logging import get_logger
 import hashlib
 import uuid
 
 logger = get_logger(__name__)
+
+
+class DuplicateDocumentError(Exception):
+    """Raised when identical content already exists in the same project."""
+
+
+class StorageCleanupError(Exception):
+    """Raised when a Storage object could not be removed."""
+
+    def __init__(self, message: str, storage_path: Optional[str] = None):
+        super().__init__(message)
+        self.storage_path = storage_path
 
 
 class DocumentService:
@@ -108,9 +121,27 @@ class DocumentService:
             logger.error("update_document_failed", error=str(e), document_id=document_id)
             raise
     
-    async def delete_document(self, document_id: str) -> bool:
+    async def delete_document(
+        self,
+        document_id: str,
+        extra_storage_paths: Optional[List[str]] = None,
+    ) -> bool:
         """Delete a document."""
         try:
+            versions = (
+                self.db.table("document_versions")
+                .select("storage_path")
+                .eq("document_id", document_id)
+                .execute()
+            )
+            storage_paths = [
+                version["storage_path"]
+                for version in (versions.data or [])
+                if version.get("storage_path")
+            ]
+            storage_paths.extend(extra_storage_paths or [])
+            self.delete_storage_objects(storage_paths)
+
             result = self.db.table("documents").delete().eq("id", document_id).execute()
             
             success = result.data and len(result.data) > 0
@@ -123,6 +154,26 @@ class DocumentService:
         except Exception as e:
             logger.error("delete_document_failed", error=str(e), document_id=document_id)
             raise
+
+    def delete_storage_objects(self, storage_paths: List[str]) -> None:
+        """Remove Storage objects before deleting their database references."""
+        unique_paths = list(dict.fromkeys(storage_paths))
+        if not unique_paths:
+            return
+
+        try:
+            self.db.storage.from_("documents").remove(unique_paths)
+        except Exception as e:
+            logger.error(
+                "storage_cleanup_failed",
+                error=str(e),
+                path_count=len(unique_paths),
+            )
+            storage_path = unique_paths[0] if len(unique_paths) == 1 else None
+            raise StorageCleanupError(
+                "One or more document files could not be removed from Storage",
+                storage_path=storage_path,
+            ) from e
     
     def compute_file_hash(self, file_content: bytes) -> str:
         """Compute SHA-256 hash of file content."""
@@ -142,7 +193,7 @@ class DocumentService:
             storage_filename = f"{document_id}/{uuid.uuid4()}.{file_extension}"
             
             # Upload to Supabase Storage
-            result = self.db.storage.from_("documents").upload(
+            self.db.storage.from_("documents").upload(
                 storage_filename,
                 file_content,
                 {"content-type": mime_type}
@@ -156,8 +207,41 @@ class DocumentService:
             
             return storage_filename
             
+        except Exception as upload_error:
+            try:
+                self.delete_storage_objects([storage_filename])
+            except StorageCleanupError as cleanup_error:
+                raise StorageCleanupError(
+                    "Upload failed and its Storage object could not be removed",
+                    storage_path=storage_filename,
+                ) from cleanup_error
+
+            logger.error("file_upload_failed", error=str(upload_error), document_id=document_id)
+            raise
+
+    async def ensure_unique_file_hash(self, project_id: str, sha256_hash: str) -> None:
+        """Reject content already stored in any document version in this project."""
+        try:
+            result = (
+                self.db.table("document_versions")
+                .select("id")
+                .eq("project_id", project_id)
+                .eq("sha256_hash", sha256_hash)
+                .limit(1)
+                .execute()
+            )
+            if result.data:
+                raise DuplicateDocumentError(
+                    "A file with identical content already exists in this project"
+                )
+        except DuplicateDocumentError:
+            raise
         except Exception as e:
-            logger.error("file_upload_failed", error=str(e), document_id=document_id)
+            logger.error(
+                "document_hash_check_failed",
+                error=str(e),
+                project_id=project_id,
+            )
             raise
     
     async def create_document_version(
@@ -171,23 +255,8 @@ class DocumentService:
     ) -> DocumentVersion:
         """Create a new document version record."""
         try:
-            # Get current version count
-            existing_versions = (
-                self.db.table("document_versions")
-                .select("version_number")
-                .eq("document_id", document_id)
-                .order("version_number", desc=True)
-                .limit(1)
-                .execute()
-            )
-            
-            version_number = 1
-            if existing_versions.data and len(existing_versions.data) > 0:
-                version_number = existing_versions.data[0]["version_number"] + 1
-            
             data = {
                 "document_id": document_id,
-                "version_number": version_number,
                 "original_filename": filename,
                 "storage_path": storage_path,
                 "mime_type": mime_type,
@@ -211,13 +280,29 @@ class DocumentService:
                     "document_version_created",
                     document_id=document_id,
                     version_id=version.id,
-                    version_number=version_number,
+                    version_number=version.version_number,
                 )
                 
                 return version
             
             raise Exception("Failed to create document version")
             
+        except APIError as e:
+            if (
+                e.code == "23505"
+                and "uq_document_versions_project_sha256_hash" in (e.message or "")
+            ):
+                raise DuplicateDocumentError(
+                    "A file with identical content already exists in this project"
+                ) from e
+
+            logger.error(
+                "document_version_creation_failed",
+                error=str(e),
+                document_id=document_id,
+            )
+            raise
+
         except Exception as e:
             logger.error(
                 "document_version_creation_failed",
