@@ -5,7 +5,7 @@ authenticated teams. Phase 1 provides Supabase authentication and protected
 routes. Phase 2 provides shared project management and private document
 upload/version workflows.
 
-For end users, read the [Phase 1–2 User Handbook](docs/user-handbook-phase1-2.md).
+For users, read the [Phase 1–2 User Handbook](docs/user-handbook-phase1-2.md).
 For security evidence, read the
 [Phase 1–2 Security Audit](docs/security/phase1-2-audit-report.md).
 
