@@ -9,8 +9,19 @@ export function Header() {
   const supabase = createClient();
 
   const handleLogout = async () => {
-    await supabase.auth.signOut();
-    router.push('/login');
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        throw error;
+      }
+      router.push('/login');
+      router.refresh();
+    } catch (error) {
+      console.error(
+        'Failed to end the local login session',
+        error instanceof Error ? error.message : 'Unknown logout error',
+      );
+    }
   };
 
   return (
