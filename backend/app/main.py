@@ -37,6 +37,19 @@ def create_app(environment: str = settings.ENVIRONMENT) -> FastAPI:
             request.method == "POST"
             and request.url.path.rstrip("/") == upload_path
         ):
+            content_length = request.headers.get("content-length")
+            if content_length:
+                try:
+                    declared_size = int(content_length)
+                except ValueError:
+                    declared_size = -1
+                if declared_size > settings.max_file_size_bytes:
+                    return JSONResponse(
+                        status_code=413,
+                        content={"detail": "Upload exceeds the maximum file size"},
+                        headers={"Retry-After": "60"},
+                    )
+
             client_key = request.client.host if request.client else "unknown"
             retry_after = upload_limiter.retry_after(client_key)
             if retry_after is not None:

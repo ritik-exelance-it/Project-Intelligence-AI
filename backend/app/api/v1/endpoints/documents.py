@@ -1,5 +1,6 @@
 """Document management endpoints."""
 from typing import List, Optional
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from supabase import Client
 
@@ -19,6 +20,7 @@ from app.services.document_service import (
     DuplicateDocumentError,
     StorageCleanupError,
 )
+from app.services.project_service import ProjectService
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -28,8 +30,8 @@ router = APIRouter()
 
 @router.post("/upload", response_model=Document, status_code=status.HTTP_201_CREATED)
 async def upload_document(
-    project_id: str = Form(...),
-    title: str = Form(...),
+    project_id: UUID = Form(...),
+    title: str = Form(..., min_length=1, max_length=500),
     description: Optional[str] = Form(None),
     file: UploadFile = File(...),
     current_user: AuthUser = Depends(get_user),
@@ -44,6 +46,20 @@ async def upload_document(
     - **file**: File to upload
     """
     service = DocumentService(db)
+    project_service = ProjectService(db)
+    project = await project_service.get_project(str(project_id))
+    if project is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found",
+        )
+    if project.status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Archived projects cannot accept uploads",
+        )
+
+    project_id_value = str(project_id)
     
     filename = file.filename
     if not filename:
@@ -91,7 +107,7 @@ async def upload_document(
 
     # Create document record
     document_create = DocumentCreate(
-        project_id=project_id,
+        project_id=project_id_value,
         title=title,
         description=description,
     )
@@ -238,6 +254,23 @@ async def delete_document(
 ):
     """Delete a document."""
     service = DocumentService(db)
+
+    document = await service.get_document(document_id)
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+    if document.uploaded_by != current_user.user_id:
+        logger.warning(
+            "document_delete_forbidden",
+            document_id=document_id,
+            user_id=current_user.user_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the uploader can delete this document",
+        )
     
     try:
         success = await service.delete_document(document_id)
@@ -257,5 +290,11 @@ async def delete_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document not found",
         )
+
+    logger.info(
+        "document_deleted",
+        document_id=document_id,
+        user_id=current_user.user_id,
+    )
     
     return None

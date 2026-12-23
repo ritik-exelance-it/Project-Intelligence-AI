@@ -5,8 +5,8 @@ services:
   ollama:
     image: ollama/ollama:latest
     container_name: project-intelligence-ollama
-    ports:
-      - "11434:11434"
+    expose:
+      - "11434"
     volumes:
       - ollama_data:/root/.ollama
     restart: unless-stopped

@@ -79,3 +79,18 @@ def test_development_docs_remain_available():
         response = client.get("/docs")
 
     assert response.status_code == 200
+
+
+def test_upload_rejects_declared_oversized_body_before_auth_or_parsing():
+    with TestClient(create_app()) as client:
+        response = client.post(
+            "/api/v1/documents/upload",
+            content=b"small",
+            headers={
+                "Content-Length": str(settings.max_file_size_bytes + 1),
+                "Content-Type": "multipart/form-data",
+            },
+        )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == "Upload exceeds the maximum file size"

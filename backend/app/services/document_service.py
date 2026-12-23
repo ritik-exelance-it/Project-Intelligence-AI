@@ -273,7 +273,7 @@ class DocumentService:
                 # Update document's current_version_id
                 self.db.table("documents").update({
                     "current_version_id": version.id,
-                    "status": "processing",
+                    "status": "uploaded",
                 }).eq("id", document_id).execute()
                 
                 logger.info(

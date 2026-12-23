@@ -166,5 +166,5 @@ async def test_successful_version_creation_uses_database_allocated_number():
 
     assert version.version_number == 3
     document_query.update.assert_called_once_with(
-        {"current_version_id": "version-id", "status": "processing"}
+        {"current_version_id": "version-id", "status": "uploaded"}
     )

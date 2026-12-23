@@ -8,6 +8,7 @@ import { documentsApi } from '@/lib/api/documents';
 import { projectsApi } from '@/lib/api/projects';
 import { Document } from '@/types/document';
 import { UploadDialog } from '@/components/documents/UploadDialog';
+import { Project } from '@/types/project';
 
 export default function DocumentsPage() {
   const [documents, setDocuments] = useState<Document[]>([]);
@@ -15,6 +16,7 @@ export default function DocumentsPage() {
   const [loading, setLoading] = useState(true);
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+  const [projects, setProjects] = useState<Project[]>([]);
   const supabase = useMemo(() => createClient(), []);
 
   const fetchDocuments = useCallback(async () => {
@@ -29,6 +31,7 @@ export default function DocumentsPage() {
     ]);
     return {
       documents: documentData,
+      projects: projectData,
       projectNames: Object.fromEntries(
         projectData.map((project) => [project.id, project.name])
       ),
@@ -38,6 +41,7 @@ export default function DocumentsPage() {
   const applyDocuments = useCallback(
     (result: Awaited<ReturnType<typeof fetchDocuments>>) => {
       setDocuments(result.documents);
+      setProjects(result.projects);
       setProjectNames(result.projectNames);
     },
     []
@@ -79,9 +83,13 @@ export default function DocumentsPage() {
   }, [applyDocuments, fetchDocuments]);
 
   const handleUploadClick = async () => {
-    // For now, we'll need a project ID - in a real app you'd have a project selector
-    // This is a placeholder - you should get the actual project ID
-    setSelectedProjectId('placeholder-project-id');
+    if (projects.length === 0) {
+      console.error('Create a project before uploading a document');
+      return;
+    }
+    if (!selectedProjectId) {
+      setSelectedProjectId(projects[0].id);
+    }
     setUploadDialogOpen(true);
   };
 
@@ -100,13 +108,30 @@ export default function DocumentsPage() {
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
             Documents
           </h1>
-          <button 
-            onClick={handleUploadClick}
-            className="flex items-center px-4 py-2 bg-primary text-white rounded-md hover:bg-primary/90"
-          >
-            <Upload className="w-4 h-4 mr-2" />
-            Upload Document
-          </button>
+          <div className="flex items-center gap-3">
+            {projects.length > 0 && (
+              <select
+                value={selectedProjectId}
+                onChange={(event) => setSelectedProjectId(event.target.value)}
+                className="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                aria-label="Project"
+              >
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              onClick={handleUploadClick}
+              disabled={projects.length === 0}
+              className="flex items-center px-4 py-2 bg-primary text-white rounded-md hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Upload className="w-4 h-4 mr-2" />
+              Upload Document
+            </button>
+          </div>
         </div>
 
 

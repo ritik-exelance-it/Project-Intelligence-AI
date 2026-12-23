@@ -1,7 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  allowedDevOrigins: ['192.168.41.175'],
+  allowedDevOrigins: (process.env.NEXT_ALLOWED_DEV_ORIGINS || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean),
   experimental: {
     serverActions: {
       bodySizeLimit: '50mb',
