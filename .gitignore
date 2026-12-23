@@ -3,6 +3,10 @@
 # ---------------------------------------------------------------------------
 .env
 .env.*
+.envrc
+*.local
+*.secret
+*.secrets
 !.env.example
 !.env.*.example
 
@@ -89,6 +93,9 @@ coverage.xml
 pytestdebug.log
 pip-log.txt
 pip-delete-this-directory.txt
+bandit-report.json
+pip-audit.json
+npm-audit.json
 
 # Jupyter
 .ipynb_checkpoints/
@@ -120,6 +127,8 @@ supabase/.temp/
 *.sqlite3
 *.sqlite-*
 *.db-journal
+*.mdb
+*.accdb
 
 /backend/uploads/
 /backend/data/
@@ -159,6 +168,7 @@ lerna-debug.log*
 .cache/
 tmp/
 temp/
+*.pid.lock
 
 # ---------------------------------------------------------------------------
 # IDEs and editor tooling
@@ -167,6 +177,7 @@ temp/
 .vscode/
 *.sublime-workspace
 *.code-workspace
+*.code-workspace.*
 
 # ---------------------------------------------------------------------------
 # Operating-system files
@@ -180,4 +191,12 @@ temp/
 ehthumbs.db
 Thumbs.db
 Desktop.ini
+
+# ---------------------------------------------------------------------------
+# Office and document editor temporary files
+# ---------------------------------------------------------------------------
+~$*
+*.tmp.docx
+*.tmp.xlsx
+*.tmp.pptx
 
