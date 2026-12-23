@@ -1,13 +1,22 @@
 """Quick test script to verify backend functionality."""
 import sys
+from urllib.parse import urlsplit
+
 from app.core.config import settings
 from app.core.logging import configure_logging, get_logger
+from app.core.local_test_guard import require_local_supabase_url
 
 configure_logging()
 logger = get_logger(__name__)
 
 def main():
     """Run basic verification tests."""
+    try:
+        require_local_supabase_url(settings.SUPABASE_URL)
+    except ValueError as error:
+        print(str(error))
+        return 2
+
     print("=" * 60)
     print("Project Intelligence AI - Backend Verification")
     print("=" * 60)
@@ -18,7 +27,7 @@ def main():
     print(f"  Environment: {settings.ENVIRONMENT}")
     print(f"  API Version: {settings.API_VERSION}")
     print(f"  API Title: {settings.API_TITLE}")
-    print(f"  Supabase URL: {settings.SUPABASE_URL[:30]}...")
+    print(f"  Supabase host: {urlsplit(settings.SUPABASE_URL).hostname}")
     print()
     
     # Test 2: Logging
@@ -32,7 +41,6 @@ def main():
     required_vars = [
         "SUPABASE_URL",
         "SUPABASE_SERVICE_ROLE_KEY",
-        "SUPABASE_JWT_SECRET",
     ]
     
     all_set = True

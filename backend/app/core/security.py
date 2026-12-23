@@ -2,6 +2,7 @@
 from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 import jwt
+from jwt.exceptions import PyJWKClientConnectionError
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.supabase import get_supabase
@@ -10,6 +11,16 @@ from supabase import Client
 logger = get_logger(__name__)
 
 security = HTTPBearer()
+JWT_ALGORITHM = "ES256"
+SUPABASE_AUTH_ISSUER = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1"
+jwks_client = jwt.PyJWKClient(
+    f"{SUPABASE_AUTH_ISSUER}/.well-known/jwks.json",
+    cache_keys=True,
+    max_cached_keys=32,
+    cache_jwk_set=True,
+    lifespan=300,
+    timeout=5,
+)
 
 
 class AuthUser:
@@ -40,13 +51,22 @@ async def verify_token(
     token = credentials.credentials
     
     try:
-        # Decode and verify the JWT token
+        token_header = jwt.get_unverified_header(token)
+        key_id = token_header.get("kid")
+        if (
+            token_header.get("alg") != JWT_ALGORITHM
+            or not isinstance(key_id, str)
+            or not key_id
+        ):
+            raise jwt.InvalidTokenError("Unsupported token algorithm or missing key ID")
+
+        signing_key = jwks_client.get_signing_key(key_id).key
         payload = jwt.decode(
             token,
-            settings.SUPABASE_JWT_SECRET,
-            algorithms=["HS256"],
+            signing_key,
+            algorithms=[JWT_ALGORITHM],
             audience="authenticated",
-            issuer=f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1",
+            issuer=SUPABASE_AUTH_ISSUER,
             options={"require": ["exp", "iss", "aud", "sub"]},
         )
         
@@ -98,8 +118,14 @@ async def verify_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token has expired",
         )
-    except jwt.InvalidTokenError as e:
-        logger.warning("token_invalid", error=str(e))
+    except PyJWKClientConnectionError:
+        logger.error("jwks_unavailable")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication verification temporarily unavailable",
+        )
+    except jwt.PyJWTError as e:
+        logger.warning("token_invalid", error=type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token",

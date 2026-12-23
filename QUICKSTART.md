@@ -15,7 +15,7 @@
    - Project URL: `https://xxxxx.supabase.co`
    - Anon/Public Key: `eyJhbGc...`
    - Service Role Key: `eyJhbGc...` (keep secret!)
-   - JWT Secret: Found in Settings > API > JWT Settings
+   - Supabase Auth publishes signing keys through its JWKS endpoint; the backend retrieves the trusted public key from the project URL.
 
 ### 2. Run Database Migrations (1 minute)
 1. In Supabase dashboard, go to SQL Editor
@@ -45,7 +45,6 @@ notepad .env
 ```
 SUPABASE_URL=https://xxxxx.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
-SUPABASE_JWT_SECRET=your-jwt-secret
 SUPABASE_ANON_KEY=your-anon-key
 ```
 
@@ -128,8 +127,8 @@ npm install
 ```
 
 ### "Invalid JWT" errors
-- Double-check JWT_SECRET in backend .env matches Supabase
-- Ensure SUPABASE_URL doesn't have trailing slash
+- Ensure `SUPABASE_URL` is the correct project URL and its Auth JWKS endpoint is reachable.
+- Check that the backend and Supabase Auth use the expected issuer and signing algorithm.
 - Verify SUPABASE_SERVICE_ROLE_KEY is the service role, not anon key
 
 ### Database connection failed

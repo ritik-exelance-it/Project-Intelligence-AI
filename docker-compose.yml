@@ -25,7 +25,6 @@ services:
       - ENVIRONMENT=development
       - SUPABASE_URL=${SUPABASE_URL}
       - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
-      - SUPABASE_JWT_SECRET=${SUPABASE_JWT_SECRET}
       - OLLAMA_BASE_URL=http://ollama:11434
     volumes:
       - ./backend:/app
