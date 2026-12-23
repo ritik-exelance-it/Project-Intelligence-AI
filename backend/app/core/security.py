@@ -12,9 +12,13 @@ logger = get_logger(__name__)
 
 security = HTTPBearer()
 JWT_ALGORITHM = "ES256"
-SUPABASE_AUTH_ISSUER = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1"
+SUPABASE_AUTH_ISSUER = (
+    settings.SUPABASE_AUTH_ISSUER
+    or f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1"
+)
 jwks_client = jwt.PyJWKClient(
-    f"{SUPABASE_AUTH_ISSUER}/.well-known/jwks.json",
+    settings.SUPABASE_JWKS_URL
+    or f"{SUPABASE_AUTH_ISSUER}/.well-known/jwks.json",
     cache_keys=True,
     max_cached_keys=32,
     cache_jwk_set=True,

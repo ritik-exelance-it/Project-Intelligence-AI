@@ -24,7 +24,6 @@ class Settings(BaseSettings):
     # CORS
     CORS_ORIGINS: Annotated[List[str], NoDecode] = [
         "http://localhost:3000",
-        "http://192.168.41.175:3000",
     ]
     
     @field_validator("CORS_ORIGINS", mode="before")
@@ -37,6 +36,8 @@ class Settings(BaseSettings):
     SUPABASE_URL: str
     SUPABASE_SERVICE_ROLE_KEY: str
     SUPABASE_ANON_KEY: str
+    SUPABASE_JWKS_URL: str | None = None
+    SUPABASE_AUTH_ISSUER: str | None = None
     
     # Ollama Configuration
     OLLAMA_BASE_URL: str = "http://192.168.41.84:11434"
