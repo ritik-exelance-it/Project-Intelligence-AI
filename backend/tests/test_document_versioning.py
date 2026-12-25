@@ -9,6 +9,8 @@ import psycopg2
 import pytest
 from psycopg2.errors import UniqueViolation
 
+from app.core.local_test_guard import require_local_supabase_url
+
 
 pytestmark = pytest.mark.integration
 _DATABASE_URL = os.getenv("LOCAL_SUPABASE_DB_URL")
@@ -17,6 +19,7 @@ _DATABASE_URL = os.getenv("LOCAL_SUPABASE_DB_URL")
 def _connect():
     if not _DATABASE_URL:
         pytest.skip("Set LOCAL_SUPABASE_DB_URL to run local Supabase integration tests")
+    require_local_supabase_url(_DATABASE_URL, "LOCAL_SUPABASE_DB_URL")
     return psycopg2.connect(_DATABASE_URL)
 
 

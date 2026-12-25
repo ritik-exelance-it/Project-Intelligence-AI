@@ -44,9 +44,10 @@ export default function NewProjectPage() {
     try {
       // Get auth token
       const { data: { session } } = await supabase.auth.getSession();
-      if (session?.access_token) {
-        apiClient.setAuthToken(session.access_token);
+      if (!session?.access_token) {
+        throw new Error('Your login session has expired. Please sign in again.');
       }
+      apiClient.setAuthToken(session.access_token);
 
       // Create project
       await projectsApi.create({
@@ -56,9 +57,10 @@ export default function NewProjectPage() {
         objectives: formData.objectives || undefined,
       });
 
-      router.push('/projects');
-    } catch (err: any) {
-      setError(err.message || 'Failed to create project');
+      router.replace('/projects');
+      router.refresh();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to create project');
     } finally {
       setLoading(false);
     }

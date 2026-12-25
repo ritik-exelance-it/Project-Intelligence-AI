@@ -1,6 +1,5 @@
 """Project service layer."""
-from typing import List, Optional
-from supabase import Client
+from typing import Any, List, Optional
 from app.models.project import Project, ProjectCreate, ProjectUpdate
 from app.core.logging import get_logger
 
@@ -10,7 +9,7 @@ logger = get_logger(__name__)
 class ProjectService:
     """Service for project operations."""
     
-    def __init__(self, db: Client):
+    def __init__(self, db: Any):
         self.db = db
     
     async def create_project(self, project: ProjectCreate, user_id: str) -> Project:
@@ -29,7 +28,7 @@ class ProjectService:
                     project_id=result.data[0]["id"],
                     user_id=user_id,
                 )
-                return Project(**result.data[0])
+                return Project.model_validate(result.data[0])
             
             raise Exception("Failed to create project")
             
@@ -43,7 +42,7 @@ class ProjectService:
             result = self.db.table("projects").select("*").eq("id", project_id).execute()
             
             if result.data and len(result.data) > 0:
-                return Project(**result.data[0])
+                return Project.model_validate(result.data[0])
             
             return None
             
@@ -70,7 +69,7 @@ class ProjectService:
             
             result = query.order("created_at", desc=True).range(offset, offset + limit - 1).execute()
             
-            return [Project(**item) for item in result.data]
+            return [Project.model_validate(item) for item in (result.data or [])]
             
         except Exception as e:
             logger.error("list_projects_failed", error=str(e))
@@ -99,7 +98,7 @@ class ProjectService:
             
             if result.data and len(result.data) > 0:
                 logger.info("project_updated", project_id=project_id)
-                return Project(**result.data[0])
+                return Project.model_validate(result.data[0])
             
             return None
             
@@ -135,7 +134,7 @@ class ProjectService:
             result = self.db.table("projects").select("*").eq("slug", slug).execute()
             
             if result.data and len(result.data) > 0:
-                return Project(**result.data[0])
+                return Project.model_validate(result.data[0])
             
             return None
             

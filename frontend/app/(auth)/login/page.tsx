@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 
@@ -11,6 +11,12 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const router = useRouter();
   const supabase = createClient();
+
+  useEffect(() => {
+    if (window.location.search) {
+      window.history.replaceState({}, '', '/login');
+    }
+  }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -25,11 +31,18 @@ export default function LoginPage() {
 
       if (error) throw error;
 
-      if (data.session) {
-        router.push('/chat');
+      if (!data.session) {
+        throw new Error('Login succeeded without a session. Please try again.');
       }
+
+      router.replace('/chat');
+      router.refresh();
     } catch (err: any) {
-      setError(err.message || 'Failed to sign in');
+      const message =
+        err?.message?.toLowerCase().includes('fetch')
+          ? 'Cannot reach Supabase Auth. Check that the Supabase URL is reachable.'
+          : err?.message || 'Failed to sign in';
+      setError(message);
     } finally {
       setLoading(false);
     }
@@ -47,7 +60,12 @@ export default function LoginPage() {
           </p>
         </div>
         
-        <form className="mt-8 space-y-6" onSubmit={handleLogin}>
+        <form
+          className="mt-8 space-y-6"
+          method="post"
+          action="/login"
+          onSubmit={handleLogin}
+        >
           {error && (
             <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 px-4 py-3 rounded">
               {error}
@@ -61,7 +79,6 @@ export default function LoginPage() {
               </label>
               <input
                 id="email"
-                name="email"
                 type="email"
                 autoComplete="email"
                 required
@@ -78,7 +95,6 @@ export default function LoginPage() {
               </label>
               <input
                 id="password"
-                name="password"
                 type="password"
                 autoComplete="current-password"
                 required

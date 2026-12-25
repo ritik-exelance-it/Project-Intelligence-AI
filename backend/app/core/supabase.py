@@ -1,4 +1,6 @@
 """Supabase client configuration."""
+from typing import Optional
+
 from supabase import create_client, Client
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -8,8 +10,7 @@ logger = get_logger(__name__)
 
 class SupabaseClient:
     """Supabase client wrapper."""
-    
-    _client: Client = None
+    _client: Optional[Client] = None
     
     @classmethod
     def get_client(cls) -> Client:

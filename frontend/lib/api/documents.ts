@@ -19,21 +19,39 @@ export const documentsApi = {
       formData.append('description', description);
     }
 
-    const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/v1/documents/upload`, {
+    const response = await fetch('/api/v1/documents/upload', {
       method: 'POST',
       body: formData,
       headers: {
-        // Don't set Content-Type - browser will set it with boundary
-        Authorization: apiClient['client'].defaults.headers.common['Authorization'] as string,
+        // The browser sets Content-Type with the multipart boundary.
+        Authorization: apiClient.getAuthHeader(),
       },
     });
 
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.detail || 'Upload failed');
+    const responseText = await response.text();
+    let responseBody: unknown = null;
+    if (responseText) {
+      try {
+        responseBody = JSON.parse(responseText);
+      } catch {
+        throw new Error(
+          `Upload failed: the server returned a non-JSON response (${response.status}).`
+        );
+      }
     }
 
-    return response.json() as Promise<Document>;
+    if (!response.ok) {
+      const detail =
+        typeof responseBody === 'object'
+        && responseBody !== null
+        && 'detail' in responseBody
+        && typeof responseBody.detail === 'string'
+          ? responseBody.detail
+          : `Upload failed (${response.status})`;
+      throw new Error(detail);
+    }
+
+    return responseBody as Document;
   },
 
   update: async (documentId: string, document: DocumentUpdate) => {

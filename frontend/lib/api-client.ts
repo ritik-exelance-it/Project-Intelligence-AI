@@ -5,7 +5,7 @@ class APIClient {
 
   constructor() {
     this.client = axios.create({
-      baseURL: process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000',
+      baseURL: '',
       headers: {
         'Content-Type': 'application/json',
       },
@@ -18,6 +18,11 @@ class APIClient {
 
   clearAuthToken() {
     delete this.client.defaults.headers.common['Authorization'];
+  }
+
+  getAuthHeader(): string {
+    const authorization = this.client.defaults.headers.common['Authorization'];
+    return typeof authorization === 'string' ? authorization : '';
   }
 
   async get<T>(url: string, config = {}) {
@@ -59,7 +64,16 @@ class APIClient {
   private handleError(error: unknown): never {
     if (axios.isAxiosError(error)) {
       const axiosError = error as AxiosError<{ detail?: string }>;
-      const message = axiosError.response?.data?.detail || axiosError.message;
+      const responseData = axiosError.response?.data;
+      const detail =
+        typeof responseData === 'object' && responseData !== null
+          ? responseData.detail
+          : undefined;
+      const message =
+        detail ||
+        (axiosError.code === 'ERR_NETWORK'
+          ? 'Cannot reach the backend API. Check that FastAPI is running and the Projects route is available.'
+          : axiosError.message);
       throw new Error(message);
     }
     throw error;

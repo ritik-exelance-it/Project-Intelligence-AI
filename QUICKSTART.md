@@ -20,8 +20,13 @@
 ### 2. Run Database Migrations (1 minute)
 1. In Supabase dashboard, go to SQL Editor
 2. Create new query
-3. Copy contents from `supabase/migrations/20240101000000_initial_schema.sql`
-4. Run the query
+3. Run the migration files in filename order:
+   - `20240101000000_initial_schema.sql`
+   - `20261222124000_owner_private_conversations.sql`
+   - `20261222150000_document_version_storage_safety.sql`
+   - `20261223100000_active_user_data_api.sql`
+   - `20261223170000_profiles_for_auth_users.sql`
+4. Use one new SQL query per migration and verify each query succeeds before continuing
 
 ### 3. Setup Backend (1 minute)
 ```powershell

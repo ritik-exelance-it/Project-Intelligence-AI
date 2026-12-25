@@ -18,6 +18,7 @@ from app.models.document import Document, DocumentCreate, DocumentUpdate
 from app.services.document_service import (
     DocumentService,
     DuplicateDocumentError,
+    DocumentStorageError,
     StorageCleanupError,
 )
 from app.services.project_service import ProjectService
@@ -98,7 +99,7 @@ async def upload_document(
     file_hash = service.compute_file_hash(file_content)
     
     try:
-        await service.ensure_unique_file_hash(project_id, file_hash)
+        await service.ensure_unique_file_hash(project_id_value, file_hash)
     except DuplicateDocumentError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -170,6 +171,11 @@ async def upload_document(
         if isinstance(e, DuplicateDocumentError):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
+                detail=str(e),
+            ) from e
+        if isinstance(e, DocumentStorageError):
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=str(e),
             ) from e
 

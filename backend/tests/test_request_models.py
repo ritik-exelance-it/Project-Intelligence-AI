@@ -20,6 +20,13 @@ def test_request_models_reject_client_controlled_status(model, payload):
         model.model_validate(payload)
 
 
+def test_document_create_rejects_invalid_project_id():
+    with pytest.raises(ValidationError):
+        DocumentCreate.model_validate(
+            {"project_id": "project-id", "title": "Document"}
+        )
+
+
 def test_response_models_keep_server_managed_status():
     assert "status" in Project.model_fields
     assert "status" in Document.model_fields

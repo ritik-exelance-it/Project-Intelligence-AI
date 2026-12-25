@@ -94,6 +94,7 @@ async def test_failed_upload_attempts_to_remove_partial_storage_object():
         )
 
     storage_api.remove.assert_called_once()
+    assert isinstance(error.value.storage_path, str)
     assert error.value.storage_path.startswith("document-id/")
 
 
@@ -168,3 +169,45 @@ async def test_successful_version_creation_uses_database_allocated_number():
     document_query.update.assert_called_once_with(
         {"current_version_id": "version-id", "status": "uploaded"}
     )
+
+
+@pytest.mark.asyncio
+async def test_duplicate_hash_check_falls_back_for_unmigrated_schema():
+    database = Mock()
+    project_versions_query = Mock()
+    project_versions_query.select.return_value = project_versions_query
+    project_versions_query.eq.return_value = project_versions_query
+    project_versions_query.limit.return_value = project_versions_query
+    project_versions_query.execute.side_effect = APIError(
+        {
+            "code": "42703",
+            "message": "column document_versions.project_id does not exist",
+        }
+    )
+
+    all_versions_query = Mock()
+    all_versions_query.select.return_value = all_versions_query
+    all_versions_query.eq.return_value = all_versions_query
+    all_versions_query.execute.return_value = SimpleNamespace(
+        data=[{"document_id": "document-id"}]
+    )
+
+    documents_query = Mock()
+    documents_query.select.return_value = documents_query
+    documents_query.in_.return_value = documents_query
+    documents_query.execute.return_value = SimpleNamespace(
+        data=[{"id": "document-id", "project_id": "project-id"}]
+    )
+
+    document_versions_calls = iter([project_versions_query, all_versions_query])
+
+    def table(name):
+        if name == "document_versions":
+            return next(document_versions_calls)
+        return documents_query
+
+    database.table.side_effect = table
+    service = DocumentService(database)
+
+    with pytest.raises(DuplicateDocumentError, match="identical content"):
+        await service.ensure_unique_file_hash("project-id", "a" * 64)

@@ -20,8 +20,12 @@
 3. Run the database migrations:
    ```bash
    cd supabase
-   # Apply the initial schema migration
-   # You can use Supabase CLI or paste the SQL into the SQL Editor
+   # Apply every migration in filename order through the SQL Editor or Supabase CLI:
+   # 20240101000000_initial_schema.sql
+   # 20261222124000_owner_private_conversations.sql
+   # 20261222150000_document_version_storage_safety.sql
+   # 20261223100000_active_user_data_api.sql
+   # 20261223170000_profiles_for_auth_users.sql
    ```
 
 ## Step 2: Backend Setup

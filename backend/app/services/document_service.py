@@ -1,6 +1,5 @@
 """Document service layer."""
-from typing import List, Optional, BinaryIO
-from supabase import Client
+from typing import Any, List, Optional
 from postgrest.exceptions import APIError
 from app.models.document import Document, DocumentCreate, DocumentUpdate, DocumentVersion
 from app.core.logging import get_logger
@@ -22,10 +21,14 @@ class StorageCleanupError(Exception):
         self.storage_path = storage_path
 
 
+class DocumentStorageError(Exception):
+    """Raised when the private document storage bucket is unavailable."""
+
+
 class DocumentService:
     """Service for document operations."""
     
-    def __init__(self, db: Client):
+    def __init__(self, db: Any):
         self.db = db
     
     async def create_document(self, document: DocumentCreate, user_id: str) -> Document:
@@ -45,7 +48,7 @@ class DocumentService:
                     document_id=result.data[0]["id"],
                     user_id=user_id,
                 )
-                return Document(**result.data[0])
+                return Document.model_validate(result.data[0])
             
             raise Exception("Failed to create document")
             
@@ -59,7 +62,7 @@ class DocumentService:
             result = self.db.table("documents").select("*").eq("id", document_id).execute()
             
             if result.data and len(result.data) > 0:
-                return Document(**result.data[0])
+                return Document.model_validate(result.data[0])
             
             return None
             
@@ -86,7 +89,7 @@ class DocumentService:
             
             result = query.order("created_at", desc=True).range(offset, offset + limit - 1).execute()
             
-            return [Document(**item) for item in result.data]
+            return [Document.model_validate(item) for item in (result.data or [])]
             
         except Exception as e:
             logger.error("list_documents_failed", error=str(e))
@@ -113,7 +116,7 @@ class DocumentService:
             
             if result.data and len(result.data) > 0:
                 logger.info("document_updated", document_id=document_id)
-                return Document(**result.data[0])
+                return Document.model_validate(result.data[0])
             
             return None
             
@@ -188,6 +191,34 @@ class DocumentService:
     ) -> str:
         """Upload file to Supabase Storage."""
         try:
+            try:
+                buckets = self.db.storage.list_buckets()
+                bucket_exists = any(
+                    getattr(bucket, "id", None) == "documents"
+                    or (
+                        isinstance(bucket, dict)
+                        and bucket.get("id") == "documents"
+                    )
+                    for bucket in (buckets or [])
+                )
+                if not bucket_exists:
+                    try:
+                        self.db.storage.create_bucket(
+                            "documents",
+                            options={"public": False},
+                        )
+                    except Exception as bucket_error:
+                        raise DocumentStorageError(
+                            "The private documents Storage bucket is missing or unavailable"
+                        ) from bucket_error
+            except DocumentStorageError:
+                raise
+            except Exception as bucket_lookup_error:
+                logger.warning(
+                    "document_bucket_lookup_failed",
+                    error=str(bucket_lookup_error),
+                )
+
             # Generate storage path
             file_extension = filename.split(".")[-1] if "." in filename else ""
             storage_filename = f"{document_id}/{uuid.uuid4()}.{file_extension}"
@@ -222,18 +253,50 @@ class DocumentService:
     async def ensure_unique_file_hash(self, project_id: str, sha256_hash: str) -> None:
         """Reject content already stored in any document version in this project."""
         try:
-            result = (
-                self.db.table("document_versions")
-                .select("id")
-                .eq("project_id", project_id)
-                .eq("sha256_hash", sha256_hash)
-                .limit(1)
-                .execute()
-            )
-            if result.data:
-                raise DuplicateDocumentError(
-                    "A file with identical content already exists in this project"
+            try:
+                result = (
+                    self.db.table("document_versions")
+                    .select("id")
+                    .eq("project_id", project_id)
+                    .eq("sha256_hash", sha256_hash)
+                    .limit(1)
+                    .execute()
                 )
+                if result.data:
+                    raise DuplicateDocumentError(
+                        "A file with identical content already exists in this project"
+                    )
+            except APIError as e:
+                if e.code != "42703":
+                    raise
+
+                # Compatibility with databases where migration
+                # 20261222150000 has not been applied yet.
+                versions = (
+                    self.db.table("document_versions")
+                    .select("document_id")
+                    .eq("sha256_hash", sha256_hash)
+                    .execute()
+                )
+                document_ids = [
+                    version["document_id"]
+                    for version in (versions.data or [])
+                    if version.get("document_id")
+                ]
+                if document_ids:
+                    documents = (
+                        self.db.table("documents")
+                        .select("id,project_id")
+                        .in_("id", document_ids)
+                        .execute()
+                    )
+                    if any(
+                        document.get("project_id") == project_id
+                        for document in (documents.data or [])
+                    ):
+                        raise DuplicateDocumentError(
+                            "A file with identical content already exists in this project"
+                        )
         except DuplicateDocumentError:
             raise
         except Exception as e:
@@ -255,8 +318,30 @@ class DocumentService:
     ) -> DocumentVersion:
         """Create a new document version record."""
         try:
+            allocated_version_number = 1
+            try:
+                existing_versions = (
+                    self.db.table("document_versions")
+                    .select("version_number")
+                    .eq("document_id", document_id)
+                    .order("version_number", desc=True)
+                    .limit(1)
+                    .execute()
+                )
+                if existing_versions.data:
+                    latest_number = existing_versions.data[0].get("version_number")
+                    if isinstance(latest_number, int):
+                        allocated_version_number = latest_number + 1
+            except Exception as version_lookup_error:
+                logger.warning(
+                    "document_version_lookup_failed",
+                    error=str(version_lookup_error),
+                    document_id=document_id,
+                )
+
             data = {
                 "document_id": document_id,
+                "version_number": allocated_version_number,
                 "original_filename": filename,
                 "storage_path": storage_path,
                 "mime_type": mime_type,
@@ -268,7 +353,7 @@ class DocumentService:
             result = self.db.table("document_versions").insert(data).execute()
             
             if result.data:
-                version = DocumentVersion(**result.data[0])
+                version = DocumentVersion.model_validate(result.data[0])
                 
                 # Update document's current_version_id
                 self.db.table("documents").update({

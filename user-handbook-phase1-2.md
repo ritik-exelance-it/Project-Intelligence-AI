@@ -233,7 +233,7 @@ inactive profiles and refresh-token reuse is rejected.
 
 ## Agile delivery summary
 
-The team has completed Phase 1 and Phase 2 as the first two product increments:
+I have completed Phase 1 and Phase 2 as the first two product increments:
 
 | Agile phase | Increment | User outcome |
 |---|---|---|

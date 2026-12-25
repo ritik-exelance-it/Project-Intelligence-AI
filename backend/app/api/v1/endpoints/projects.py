@@ -55,8 +55,9 @@ async def list_projects(
     - **offset**: Number of results to skip (default: 0)
     """
     service = ProjectService(db)
+    effective_status = status_filter or "active"
     return await service.list_projects(
-        status=status_filter,
+        status=effective_status,
         limit=limit,
         offset=offset,
     )

@@ -79,7 +79,7 @@ def _token(
         "sub": user_id,
         "email": f"{user_id}@example.test",
         "aud": "authenticated",
-        "iss": f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1",
+        "iss": security_module.SUPABASE_AUTH_ISSUER,
         "exp": int(time.time()) + 3600,
     }
     payload.update(claims)

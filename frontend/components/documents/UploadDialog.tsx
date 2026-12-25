@@ -51,9 +51,10 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
       
       // Get auth token
       const { data: { session } } = await supabase.auth.getSession();
-      if (session?.access_token) {
-        apiClient.setAuthToken(session.access_token);
+      if (!session?.access_token) {
+        throw new Error('Your login session has expired. Please sign in again.');
       }
+      apiClient.setAuthToken(session.access_token);
 
       // Upload document
       await documentsApi.upload(projectId, title, file, description || undefined);

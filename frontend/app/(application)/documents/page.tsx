@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { FileText, Upload } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { apiClient } from '@/lib/api-client';
@@ -10,12 +11,15 @@ import { Document } from '@/types/document';
 import { UploadDialog } from '@/components/documents/UploadDialog';
 import { Project } from '@/types/project';
 
-export default function DocumentsPage() {
+function DocumentsContent() {
+  const searchParams = useSearchParams();
   const [documents, setDocuments] = useState<Document[]>([]);
   const [projectNames, setProjectNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(
+    searchParams.get('project_id') || ''
+  );
   const [projects, setProjects] = useState<Project[]>([]);
   const supabase = useMemo(() => createClient(), []);
 
@@ -26,7 +30,7 @@ export default function DocumentsPage() {
     }
 
     const [documentData, projectData] = await Promise.all([
-      documentsApi.list(),
+      documentsApi.list(selectedProjectId ? { project_id: selectedProjectId } : undefined),
       projectsApi.list(),
     ]);
     return {
@@ -36,7 +40,7 @@ export default function DocumentsPage() {
         projectData.map((project) => [project.id, project.name])
       ),
     };
-  }, [supabase]);
+  }, [selectedProjectId, supabase]);
 
   const applyDocuments = useCallback(
     (result: Awaited<ReturnType<typeof fetchDocuments>>) => {
@@ -116,6 +120,7 @@ export default function DocumentsPage() {
                 className="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                 aria-label="Project"
               >
+                <option value="">All projects</option>
                 {projects.map((project) => (
                   <option key={project.id} value={project.id}>
                     {project.name}
@@ -210,5 +215,19 @@ export default function DocumentsPage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function DocumentsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex items-center justify-center h-full">
+          <div className="text-gray-500">Loading documents...</div>
+        </div>
+      }
+    >
+      <DocumentsContent />
+    </Suspense>
   );
 }
