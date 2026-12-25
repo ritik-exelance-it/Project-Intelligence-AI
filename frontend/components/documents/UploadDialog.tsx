@@ -40,6 +40,12 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
       return;
     }
 
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
+      setError('Please enter a document title');
+      return;
+    }
+
     setUploading(true);
     setError(null);
 
@@ -59,7 +65,7 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
       apiClient.setAuthToken(session.access_token);
 
       // Upload document
-      await documentsApi.upload(projectId, title, file, description);
+      await documentsApi.upload(projectId, trimmedTitle, file, description.trim() || undefined);
 
       // Reset form
       setTitle('');
@@ -78,6 +84,11 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
     }
   };
 
+  const handleClose = () => {
+    setError(null);
+    onClose();
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -88,7 +99,9 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
             Upload Document
           </h2>
           <button
-            onClick={onClose}
+            type="button"
+            aria-label="Close upload dialog"
+            onClick={handleClose}
             className="text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
           >
             <X className="w-5 h-5" />
@@ -136,6 +149,7 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
                   <span className="text-sm text-gray-900 dark:text-white">{file.name}</span>
                   <button
                     type="button"
+                    aria-label="Remove selected file"
                     onClick={() => {
                       setFile(null);
                       if (fileInputRef.current) {
@@ -207,7 +221,7 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
           <div className="flex justify-end space-x-3 pt-4">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700"
             >
               Cancel

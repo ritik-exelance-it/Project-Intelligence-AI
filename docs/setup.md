@@ -28,6 +28,7 @@
    # 20261223170000_profiles_for_auth_users.sql
    # 20261225000000_chunks_hnsw_and_integrity.sql
    # 20261225000001_auth_activation_policy.sql
+   # 20261225000002_schema_integrity_and_cleanup.sql
    ```
 
 ## Account activation

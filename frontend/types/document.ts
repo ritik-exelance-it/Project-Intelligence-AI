@@ -5,7 +5,7 @@ export interface Document {
   description?: string;
   current_version_id?: string;
   status: string;
-  uploaded_by: string;
+  uploaded_by?: string | null;
   created_at: string;
   updated_at: string;
 }

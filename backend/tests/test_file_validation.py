@@ -319,3 +319,71 @@ async def test_bucket_creation_failure_does_not_reference_unset_storage_path():
             "application/pdf",
             "document-id",
         )
+
+
+def test_rejects_uppercase_vba_project_entry():
+    vba_archive = _office_archive(
+        {
+            "[Content_Types].xml": b"",
+            "word/document.xml": b"<document/>",
+            "word/VBAPROJECT.BIN": b"macro",
+        }
+    )
+    with pytest.raises(FileValidationError, match="VBA"):
+        _validate("report.docx", "application/zip", vba_archive)
+
+
+def test_rejects_high_compression_ratio_office_entry():
+    # ~2 MB of zeros compresses far smaller than 20 KB (> 100:1 ratio).
+    archive = _office_archive(
+        {
+            "[Content_Types].xml": b"",
+            "word/document.xml": b"0" * (2 * 1024 * 1024),
+        }
+    )
+    with pytest.raises(UploadLimitExceeded, match="compression ratio"):
+        _validate(
+            "report.docx",
+            "application/zip",
+            archive,
+            expanded_limit=10 * 1024 * 1024,
+        )
+
+
+def test_pdf_benign_json_path_is_not_flagged_as_javascript():
+    content = _minimal_pdf("API endpoint is https://example.com/json/schema and /jsp")
+    _validate("report.pdf", "application/pdf", content)
+
+
+def test_pdf_js_token_is_rejected():
+    content = _minimal_pdf().replace(b"%%EOF", b"/JS (alert(1))\n%%EOF")
+    with pytest.raises(FileValidationError, match="unsafe"):
+        _validate("report.pdf", "application/pdf", content)
+
+
+def test_validator_entrypoint_returns_integrity_checks():
+    from app.ingestion.validator import validate_document
+
+    passed = validate_document(
+        filename="notes.txt",
+        content_type="text/plain",
+        file_content=b"Hello world",
+        allowed_extensions=ALLOWED_EXTENSIONS,
+        max_archive_expanded_size_bytes=1024,
+        max_archive_entries=100,
+    )
+    assert passed[0][0] == "file_integrity"
+    assert passed[0][1] == "passed"
+
+    failed = validate_document(
+        filename="fake.pdf",
+        content_type="application/pdf",
+        file_content=b"MZnotapdf",
+        allowed_extensions=ALLOWED_EXTENSIONS,
+        max_archive_expanded_size_bytes=1024,
+        max_archive_entries=100,
+    )
+    assert failed[0][0] == "file_integrity"
+    assert failed[0][1] == "failed"
+    assert failed[0][2] == "high"
+

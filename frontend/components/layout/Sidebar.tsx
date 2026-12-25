@@ -18,28 +18,32 @@ export function Sidebar() {
   const [conversations, setConversations] = useState<Array<{ id: string; title: string }>>([]);
 
   useEffect(() => {
+    let active = true;
     const loadConversations = async () => {
       const supabase = createClient();
       const { data: { session } } = await supabase.auth.getSession();
-      if (!session?.access_token) return;
+      if (!session?.access_token || !active) return;
       apiClient.setAuthToken(session.access_token);
       try {
         const result = await apiClient.get<Array<{ id: string; title: string }>>(
           '/api/v1/chat/conversations',
         );
-        setConversations(result || []);
+        if (active) setConversations(result || []);
       } catch {
-        setConversations([]);
+        if (active) setConversations([]);
       }
     };
     void loadConversations();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const navigation = [
-    { name: 'New Chat', href: '/chat', icon: Plus },
-    { name: 'Conversations', href: '/chat', icon: History },
-    { name: 'Projects', href: '/projects', icon: FolderOpen },
-    { name: 'Documents', href: '/documents', icon: FileText },
+    { name: 'New Chat', href: '/chat', icon: Plus, highlight: false },
+    { name: 'Conversations', href: '/chat', icon: History, highlight: true },
+    { name: 'Projects', href: '/projects', icon: FolderOpen, highlight: true },
+    { name: 'Documents', href: '/documents', icon: FileText, highlight: true },
   ];
 
   return (
@@ -53,7 +57,7 @@ export function Sidebar() {
       <nav className="flex-1 px-4 py-4 space-y-2 overflow-y-auto">
         {navigation.map((item) => {
           const Icon = item.icon;
-          const isActive = pathname === item.href;
+          const isActive = item.highlight && pathname === item.href;
           
           return (
             <Link

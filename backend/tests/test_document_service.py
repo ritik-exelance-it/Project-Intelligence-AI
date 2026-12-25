@@ -126,6 +126,53 @@ async def test_unique_hash_violation_becomes_duplicate_document_error():
 
 
 @pytest.mark.asyncio
+async def test_unique_hash_violation_in_details_becomes_duplicate_document_error():
+    database = Mock()
+    insert_query = Mock()
+    insert_query.execute.side_effect = APIError(
+        {
+            "code": "23505",
+            "message": "duplicate key value violates unique constraint",
+            "details": 'Constraint "uq_document_versions_project_sha256_hash"',
+        }
+    )
+    database.table.return_value.insert.return_value = insert_query
+    service = DocumentService(database)
+
+    with pytest.raises(DuplicateDocumentError, match="identical content"):
+        await service.create_document_version(
+            document_id="document-id",
+            filename="report.pdf",
+            storage_path="document-id/report.pdf",
+            mime_type="application/pdf",
+            file_size=8,
+            sha256_hash="a" * 64,
+        )
+
+
+@pytest.mark.asyncio
+async def test_upload_storage_path_normalizes_extension_without_trailing_dot():
+    service, _, storage_api = _service_with_document_paths([])
+
+    path_upper = await service.upload_file_to_storage(
+        b"%PDF-1.7",
+        "Report.PDF",
+        "application/pdf",
+        "document-id",
+    )
+    path_no_ext = await service.upload_file_to_storage(
+        b"plain text",
+        "README",
+        "text/plain",
+        "document-id",
+    )
+
+    assert path_upper.endswith(".pdf")
+    assert not path_no_ext.endswith(".")
+    assert storage_api.upload.call_count == 2
+
+
+@pytest.mark.asyncio
 async def test_successful_version_creation_uses_database_allocated_number():
     database = Mock()
     version_query = Mock()

@@ -4,11 +4,10 @@ import asyncio
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from supabase import Client
-from fastapi import status
 
 from app.api.deps import get_db, get_user
 from app.core.security import AuthUser
@@ -18,12 +17,12 @@ router = APIRouter()
 
 
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(..., min_length=1, max_length=10000)
     project_id: Optional[UUID] = None
 
 
 class ConversationCreate(BaseModel):
-    title: str
+    title: str = Field(..., min_length=1, max_length=500)
 
 
 @router.get("/conversations")
@@ -57,7 +56,10 @@ async def create_conversation(
         .execute()
     )
     if not result.data:
-        raise RuntimeError("Failed to create conversation")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create conversation",
+        )
     return result.data[0]
 
 

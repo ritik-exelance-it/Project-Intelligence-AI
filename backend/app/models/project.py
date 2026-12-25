@@ -32,7 +32,7 @@ class Project(ProjectBase):
     """Project model with all fields."""
     id: str
     status: str
-    created_by: str
+    created_by: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

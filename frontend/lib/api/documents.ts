@@ -19,13 +19,16 @@ export const documentsApi = {
       formData.append('description', description);
     }
 
+    const authHeader = apiClient.getAuthHeader();
     const response = await fetch('/api/v1/documents/upload', {
       method: 'POST',
       body: formData,
-      headers: {
-        // The browser sets Content-Type with the multipart boundary.
-        Authorization: apiClient.getAuthHeader(),
-      },
+      headers: authHeader
+        ? {
+            // The browser sets Content-Type with the multipart boundary.
+            Authorization: authHeader,
+          }
+        : undefined,
     });
 
     const responseText = await response.text();

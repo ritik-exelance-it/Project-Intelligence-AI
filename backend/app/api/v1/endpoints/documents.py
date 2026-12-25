@@ -11,7 +11,6 @@ from app.core.file_validation import (
     FileValidationError,
     UploadLimitExceeded,
     read_upload_limited,
-    validate_file_content,
     validate_file_metadata,
 )
 from app.models.document import Document, DocumentCreate, DocumentUpdate
@@ -24,6 +23,7 @@ from app.services.document_service import (
 from app.services.project_service import ProjectService
 from app.core.logging import get_logger
 from app.ingestion.trust_checker import extract_document_text, scan_trust
+from app.ingestion.validator import validate_document
 
 logger = get_logger(__name__)
 
@@ -77,12 +77,29 @@ async def upload_document(
             settings.allowed_extensions_list,
         )
         file_content = await read_upload_limited(file, settings.max_file_size_bytes)
-        validate_file_content(
-            file_extension,
-            file_content,
-            settings.max_archive_expanded_size_bytes,
-            settings.DOCX_XLSX_MAX_ENTRIES,
+        integrity_checks = validate_document(
+            filename=filename,
+            content_type=file.content_type or "",
+            file_content=file_content,
+            allowed_extensions=settings.allowed_extensions_list,
+            max_archive_expanded_size_bytes=settings.max_archive_expanded_size_bytes,
+            max_archive_entries=settings.DOCX_XLSX_MAX_ENTRIES,
         )
+        failed_integrity = next(
+            (check for check in integrity_checks if check[1] == "failed"),
+            None,
+        )
+        if failed_integrity is not None:
+            detail = failed_integrity[3]
+            error_status = (
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+                if "exceeds the configured" in detail or "more entries" in detail
+                else status.HTTP_400_BAD_REQUEST
+            )
+            raise HTTPException(
+                status_code=error_status,
+                detail=detail,
+            )
     except UploadLimitExceeded as exc:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -141,12 +158,7 @@ async def upload_document(
             metadata_texts=[title, description or "", filename],
         )
         validation_checks = [
-            (
-                "file_integrity",
-                "passed",
-                "info",
-                "File format and archive integrity checks passed",
-            ),
+            *integrity_checks,
             *trust_checks,
         ]
         await service.create_validation_report(
@@ -287,7 +299,7 @@ async def delete_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document not found",
         )
-    if document.uploaded_by != current_user.user_id:
+    if not document.uploaded_by or document.uploaded_by != current_user.user_id:
         logger.warning(
             "document_delete_forbidden",
             document_id=document_id,

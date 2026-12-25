@@ -17,18 +17,23 @@ export default function ChatPage() {
   const router = useRouter();
 
   useEffect(() => {
+    let active = true;
     const loadProjects = async () => {
       const supabase = createClient();
       const { data: { session } } = await supabase.auth.getSession();
-      if (!session?.access_token) return;
+      if (!session?.access_token || !active) return;
       apiClient.setAuthToken(session.access_token);
       try {
-        setProjects(await projectsApi.list({ status: 'active' }));
+        const result = await projectsApi.list({ status: 'active' });
+        if (active) setProjects(result);
       } catch {
-        setProjects([]);
+        if (active) setProjects([]);
       }
     };
     void loadProjects();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -53,7 +58,7 @@ export default function ChatPage() {
                 Ask questions about your projects and documents. Get intelligent answers with source citations.
               </p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <button type="button" onClick={() => setSelectedProjectId('')} className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer text-left">
+                <button type="button" onClick={() => setSelectedProjectId(projects[0]?.id || '')} className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer text-left">
                   <h3 className="font-semibold text-gray-900 dark:text-white mb-2">
                     Single Project
                   </h3>
@@ -109,11 +114,11 @@ export default function ChatPage() {
                     <div className="mt-3 space-y-2">
                       {message.citations.map((citation, index) => (
                         <div
-                          key={`${citation.title}-${citation.page ?? index}`}
+                          key={`${citation.title}-${citation.page ?? 'none'}-${index}`}
                           className="rounded border border-gray-200 dark:border-gray-600 px-3 py-2 text-xs"
                         >
                           <span className="font-medium">{citation.title}</span>
-                          {citation.page && <span> - page {citation.page}</span>}
+                          {citation.page != null && <span> - page {citation.page}</span>}
                         </div>
                       ))}
                     </div>

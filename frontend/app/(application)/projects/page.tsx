@@ -13,6 +13,7 @@ export default function ProjectsPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [documentCounts, setDocumentCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const supabase = useMemo(() => createClient(), []);
 
   const fetchProjects = useCallback(async () => {
@@ -45,28 +46,18 @@ export default function ProjectsPage() {
     []
   );
 
-  const loadProjects = useCallback(async () => {
-    setLoading(true);
-    try {
-      applyProjects(await fetchProjects());
-    } catch (error) {
-      console.error('Failed to load projects:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, [applyProjects, fetchProjects]);
-
   useEffect(() => {
     let active = true;
     fetchProjects()
       .then((result) => {
         if (active) {
+          setError(null);
           applyProjects(result);
         }
       })
-      .catch((error: unknown) => {
+      .catch((err: unknown) => {
         if (active) {
-          console.error('Failed to load projects:', error);
+          setError(err instanceof Error ? err.message : 'Failed to load projects');
         }
       })
       .finally(() => {
@@ -103,6 +94,12 @@ export default function ProjectsPage() {
             New Project
           </Link>
         </div>
+
+        {error && (
+          <div className="mb-4 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 rounded-md text-sm">
+            {error}
+          </div>
+        )}
 
         {projects.length === 0 ? (
           <div className="text-center py-12">
