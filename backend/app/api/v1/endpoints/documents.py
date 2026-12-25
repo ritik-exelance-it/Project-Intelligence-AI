@@ -23,6 +23,7 @@ from app.services.document_service import (
 )
 from app.services.project_service import ProjectService
 from app.core.logging import get_logger
+from app.ingestion.trust_checker import extract_document_text, scan_trust
 
 logger = get_logger(__name__)
 
@@ -125,13 +126,32 @@ async def upload_document(
         )
         
         # Create document version
-        await service.create_document_version(
+        document_version = await service.create_document_version(
             document_id=document.id,
             filename=filename,
             storage_path=storage_path,
             mime_type=mime_type,
             file_size=file_size,
             sha256_hash=file_hash,
+        )
+
+        body_text = extract_document_text(file_extension, file_content)
+        trust_checks = scan_trust(
+            body_text,
+            metadata_texts=[title, description or "", filename],
+        )
+        validation_checks = [
+            (
+                "file_integrity",
+                "passed",
+                "info",
+                "File format and archive integrity checks passed",
+            ),
+            *trust_checks,
+        ]
+        await service.create_validation_report(
+            document_version_id=document_version.id,
+            checks=validation_checks,
         )
         
         # Get updated document

@@ -190,6 +190,7 @@ class DocumentService:
         document_id: str,
     ) -> str:
         """Upload file to Supabase Storage."""
+        storage_filename: Optional[str] = None
         try:
             try:
                 buckets = self.db.storage.list_buckets()
@@ -239,13 +240,14 @@ class DocumentService:
             return storage_filename
             
         except Exception as upload_error:
-            try:
-                self.delete_storage_objects([storage_filename])
-            except StorageCleanupError as cleanup_error:
-                raise StorageCleanupError(
-                    "Upload failed and its Storage object could not be removed",
-                    storage_path=storage_filename,
-                ) from cleanup_error
+            if storage_filename is not None:
+                try:
+                    self.delete_storage_objects([storage_filename])
+                except StorageCleanupError as cleanup_error:
+                    raise StorageCleanupError(
+                        "Upload failed and its Storage object could not be removed",
+                        storage_path=storage_filename,
+                    ) from cleanup_error
 
             logger.error("file_upload_failed", error=str(upload_error), document_id=document_id)
             raise
@@ -307,6 +309,42 @@ class DocumentService:
             )
             raise
     
+    async def create_validation_report(
+        self,
+        document_version_id: str,
+        checks: List[Any],
+    ) -> None:
+        """Persist trust and integrity findings without auto-approving the upload."""
+        requires_review = any(check[1] == "review_required" for check in checks)
+        overall_status = "review_required" if requires_review else "passed"
+        risk_level = "high" if requires_review else "low"
+
+        report_result = (
+            self.db.table("validation_reports")
+            .insert({
+                "document_version_id": document_version_id,
+                "overall_status": overall_status,
+                "risk_level": risk_level,
+                "summary": "Document validation findings",
+            })
+            .execute()
+        )
+        if not report_result.data:
+            raise Exception("Failed to create validation report")
+
+        report_id = report_result.data[0]["id"]
+        check_rows = [
+            {
+                "report_id": report_id,
+                "check_name": check_name,
+                "status": check_status,
+                "severity": severity,
+                "details": details,
+            }
+            for check_name, check_status, severity, details in checks
+        ]
+        self.db.table("validation_checks").insert(check_rows).execute()
+
     async def create_document_version(
         self,
         document_id: str,

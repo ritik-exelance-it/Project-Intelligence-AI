@@ -56,7 +56,10 @@ INSERT INTO auth.users (
 
 INSERT INTO public.profiles (id, email) VALUES
     ('11111111-1111-4111-8111-111111111111', 'owner-a@example.test'),
-    ('22222222-2222-4222-8222-222222222222', 'owner-b@example.test');
+    ('22222222-2222-4222-8222-222222222222', 'owner-b@example.test')
+ON CONFLICT (id) DO UPDATE
+SET email = EXCLUDED.email,
+    is_active = COALESCE(public.profiles.is_active, false);
 
 INSERT INTO public.conversations (id, user_id, title) VALUES
     ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',

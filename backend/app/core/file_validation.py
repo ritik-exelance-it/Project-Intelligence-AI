@@ -102,6 +102,7 @@ def validate_file_content(
     if extension == ".pdf":
         if not file_content.startswith(b"%PDF-"):
             raise FileValidationError("File content is not a valid PDF")
+        _validate_pdf(file_content)
         return
 
     if extension == ".xls":
@@ -125,6 +126,37 @@ def validate_file_content(
         return
 
     _validate_text_encoding(file_content)
+
+
+def _validate_pdf(file_content: bytes) -> None:
+    try:
+        import fitz
+    except ImportError as exc:
+        raise FileValidationError("PDF parser is unavailable") from exc
+
+    try:
+        document = fitz.open(stream=file_content, filetype="pdf")
+        if document.is_encrypted:
+            raise FileValidationError("Encrypted PDF files are not supported")
+        if len(document) == 0:
+            raise FileValidationError("PDF file could not be parsed")
+
+        for page in document:
+            if page.get_links():
+                continue
+            page.get_text("text")
+
+        raw = file_content
+        lowered = raw.lower()
+        for marker in (b"/javascript", b"/js", b"/launch", b"/embeddedfile"):
+            if marker in lowered:
+                raise FileValidationError(
+                    "PDF contains unsafe JavaScript, launch actions or embedded files"
+                )
+    except (FileValidationError, RuntimeError, ValueError, struct.error) as exc:
+        if isinstance(exc, FileValidationError):
+            raise
+        raise FileValidationError("PDF file is corrupt or could not be parsed") from exc
 
 
 def _validate_text_encoding(file_content: bytes) -> None:
@@ -161,12 +193,27 @@ def _validate_office_archive(
             if len(entries) > max_entries:
                 raise UploadLimitExceeded("Office archive contains more entries than configured")
 
-            names = {entry.filename for entry in entries}
+            names = set()
+            for entry in entries:
+                name = entry.filename
+                normalized = name.replace("\\", "/")
+                if name in names:
+                    raise FileValidationError("Office archive contains duplicate entry names")
+                names.add(name)
+                if normalized.startswith("/") or ".." in normalized.split("/"):
+                    raise FileValidationError("Office archive contains unsafe entry names")
+
             if not required_members.issubset(names):
                 raise FileValidationError("Office archive is missing required document parts")
 
             expanded_size = 0
             for entry in entries:
+                if entry.file_size > 1024 * 1024:
+                    compression_ratio = entry.file_size / max(entry.compress_size, 1)
+                    if compression_ratio > 100:
+                        raise UploadLimitExceeded(
+                            "Office archive entry exceeds the configured compression ratio"
+                        )
                 expanded_size += _validate_zip_entry(
                     file_content,
                     entry,
@@ -176,6 +223,16 @@ def _validate_office_archive(
                     raise UploadLimitExceeded(
                         "Office archive exceeds the configured expanded-size limit"
                     )
+                if entry.filename.lower().endswith(".bin") and "vbaProject.bin" in entry.filename:
+                    raise FileValidationError("Office archive contains VBA macros")
+
+                if entry.filename.lower().endswith((".xml", ".rels", ".dtd")):
+                    member = archive.read(entry)
+                    upper = member.upper()
+                    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+                        raise FileValidationError(
+                            "Office archive XML contains a forbidden DTD or ENTITY"
+                        )
     except (UploadLimitExceeded, FileValidationError):
         raise
     except (

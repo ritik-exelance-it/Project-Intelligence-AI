@@ -3,6 +3,7 @@ import io
 import struct
 import zipfile
 
+import fitz
 import pytest
 from fastapi import UploadFile
 from starlette.datastructures import Headers
@@ -28,6 +29,15 @@ def _office_archive(entries):
     return buffer.getvalue()
 
 
+def _minimal_pdf(text="Hello"):
+    document = fitz.open()
+    page = document.new_page()
+    page.insert_text((72, 72), text)
+    pdf_bytes = document.tobytes()
+    document.close()
+    return pdf_bytes
+
+
 def _validate(filename, content_type, file_content, expanded_limit=1024, entry_limit=100):
     extension, _ = validate_file_metadata(filename, content_type, ALLOWED_EXTENSIONS)
     validate_file_content(extension, file_content, expanded_limit, entry_limit)
@@ -36,7 +46,7 @@ def _validate(filename, content_type, file_content, expanded_limit=1024, entry_l
 @pytest.mark.parametrize(
     ("filename", "content_type", "content"),
     [
-        ("report.pdf", "application/pdf", b"%PDF-1.7\n"),
+        ("report.pdf", "application/pdf", _minimal_pdf()),
         ("notes.txt", "text/plain", "Hello".encode("utf-8")),
         ("readme.md", "text/markdown", "# Hello".encode("utf-8")),
         ("data.csv", "text/csv", "id,name\n1,caf\u00e9\n".encode("utf-8")),
@@ -230,3 +240,82 @@ async def test_traversal_filename_does_not_control_storage_path():
     assert storage_path.startswith("document-id/")
     assert ".." not in storage_path
     assert "private" not in storage_path
+
+
+def test_rejects_pdf_with_javascript_marker():
+    content = _minimal_pdf()
+    content = content.replace(b"%%EOF", b"/JavaScript (alert(1))\n%%EOF")
+    with pytest.raises(FileValidationError, match="unsafe"):
+        _validate("report.pdf", "application/pdf", content)
+
+
+@pytest.mark.parametrize(
+    "entry_name",
+    ["../evil.xml", "evil/../../evil.xml", "/evil.xml"],
+)
+def test_rejects_unsafe_office_entry_names(entry_name):
+    archive = _office_archive(
+        {
+            "[Content_Types].xml": b"",
+            "word/document.xml": b"<document/>",
+            entry_name: b"evil",
+        }
+    )
+    with pytest.raises(FileValidationError, match="unsafe entry names"):
+        _validate("report.docx", "application/zip", archive)
+
+
+def test_rejects_duplicate_office_entry_names():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", b"")
+        archive.writestr("[Content_Types].xml", b"duplicate")
+        archive.writestr("word/document.xml", b"<document/>")
+    with pytest.raises(FileValidationError, match="duplicate entry names"):
+        _validate("report.docx", "application/zip", buffer.getvalue())
+
+
+def test_rejects_vba_and_dtd_office_content():
+    vba_archive = _office_archive(
+        {
+            "[Content_Types].xml": b"",
+            "word/document.xml": b"<document/>",
+            "word/vbaProject.bin": b"macro",
+        }
+    )
+    with pytest.raises(FileValidationError, match="VBA"):
+        _validate("report.docx", "application/zip", vba_archive)
+
+    dtd_archive = _office_archive(
+        {
+            "[Content_Types].xml": b"<!DOCTYPE root [<!ENTITY xxe SYSTEM 'file:///etc/passwd'>]>",
+            "word/document.xml": b"<document/>",
+        }
+    )
+    with pytest.raises(FileValidationError, match="DTD or ENTITY"):
+        _validate("report.docx", "application/zip", dtd_archive)
+
+
+@pytest.mark.asyncio
+async def test_bucket_creation_failure_does_not_reference_unset_storage_path():
+    class Storage:
+        def list_buckets(self):
+            return []
+
+        def create_bucket(self, *args, **kwargs):
+            raise RuntimeError("bucket unavailable")
+
+        def from_(self, name):
+            raise AssertionError("upload should not be attempted")
+
+    class Database:
+        storage = Storage()
+
+    service = DocumentService(Database())
+    with pytest.raises(Exception, match="private documents Storage bucket"):
+        await service.upload_file_to_storage(
+            b"%PDF-1.7",
+            "report.pdf",
+            "application/pdf",
+            "document-id",
+        )

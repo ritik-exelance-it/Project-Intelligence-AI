@@ -1,27 +1,106 @@
 'use client';
 
 import { useState } from 'react';
-import { Send, Paperclip } from 'lucide-react';
+import { Send, Paperclip, ThumbsUp, ThumbsDown } from 'lucide-react';
+import { apiClient } from '@/lib/api-client';
+
+type ChatMessage = {
+  id: number;
+  role: 'user' | 'assistant';
+  content: string;
+  citations?: Array<{ title: string; page?: number }>;
+};
 
 export default function ChatPage() {
   const [input, setInput] = useState('');
-  const [messages, setMessages] = useState<any[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [isStreaming, setIsStreaming] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim()) return;
 
     // Add user message
-    const userMessage = {
+    const userMessage: ChatMessage = {
       id: Date.now(),
       role: 'user',
       content: input,
     };
     
-    setMessages([...messages, userMessage]);
+    const nextMessages = [...messages, userMessage];
+    setMessages(nextMessages);
     setInput('');
+    setIsStreaming(true);
 
-    // TODO: Send to API and get response
+    const assistantId = Date.now() + 1;
+    setMessages((current) => [
+      ...current,
+      { id: assistantId, role: 'assistant', content: '' },
+    ]);
+
+    try {
+      const response = await fetch('/api/v1/chat/stream', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: apiClient.getAuthHeader(),
+        },
+        body: JSON.stringify({ message: input }),
+      });
+
+      if (!response.ok) {
+        throw new Error(`Chat request failed (${response.status})`);
+      }
+      if (!response.body) {
+        throw new Error('The chat response did not include a readable stream');
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let streamBuffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        streamBuffer += decoder.decode(value, { stream: true });
+        const events = streamBuffer.split('\n\n');
+        streamBuffer = events.pop() || '';
+
+        for (const event of events) {
+          const data = event
+            .split('\n')
+            .filter((line) => line.startsWith('data: '))
+            .map((line) => line.slice(6))
+            .join('\n');
+          if (!data || data === '[DONE]') continue;
+
+          setMessages((current) =>
+            current.map((message) =>
+              message.id === assistantId
+                ? {
+                    ...message,
+                    content: message.content
+                      ? `${message.content} ${data}`
+                      : data,
+                  }
+                : message
+            )
+          );
+        }
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Chat request failed';
+      setMessages((current) =>
+        current.map((message) =>
+          message.id === assistantId
+            ? { ...message, content: detail }
+            : message
+        )
+      );
+    } finally {
+      setIsStreaming(false);
+    }
   };
 
   return (
@@ -90,6 +169,24 @@ export default function ChatPage() {
                   }`}
                 >
                   <p className="text-sm whitespace-pre-wrap">{message.content}</p>
+                  {message.role === 'assistant' && message.content && (
+                    <div className="mt-3 flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-label="Helpful response"
+                        className="p-1 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
+                      >
+                        <ThumbsUp className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Unhelpful response"
+                        className="p-1 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
+                      >
+                        <ThumbsDown className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
@@ -124,7 +221,7 @@ export default function ChatPage() {
             </div>
             <button
               type="submit"
-              disabled={!input.trim()}
+              disabled={!input.trim() || isStreaming}
               className="p-2 bg-primary text-white rounded-lg hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Send className="w-5 h-5" />

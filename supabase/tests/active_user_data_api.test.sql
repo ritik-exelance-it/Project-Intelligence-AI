@@ -60,7 +60,10 @@ INSERT INTO auth.users (
 INSERT INTO public.profiles (id, email, is_active) VALUES
     ('11111111-1111-4111-8111-111111111111', 'active-a@example.test', true),
     ('22222222-2222-4222-8222-222222222222', 'active-b@example.test', true),
-    ('33333333-3333-4333-8333-333333333333', 'inactive@example.test', false);
+    ('33333333-3333-4333-8333-333333333333', 'inactive@example.test', false)
+ON CONFLICT (id) DO UPDATE
+SET email = EXCLUDED.email,
+    is_active = EXCLUDED.is_active;
 
 INSERT INTO public.projects (id, name, slug, created_by) VALUES
     ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'Shared project A', 'active-project-a',

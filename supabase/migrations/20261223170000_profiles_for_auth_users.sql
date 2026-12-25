@@ -11,10 +11,11 @@ BEGIN
     VALUES (
         NEW.id,
         COALESCE(NEW.email, ''),
-        TRUE
+        FALSE
     )
     ON CONFLICT (id) DO UPDATE
-    SET email = COALESCE(EXCLUDED.email, public.profiles.email);
+    SET email = COALESCE(EXCLUDED.email, public.profiles.email),
+        is_active = public.profiles.is_active;
 
     RETURN NEW;
 END;
@@ -26,7 +27,7 @@ INSERT INTO public.profiles (id, email, is_active)
 SELECT
     auth_user.id,
     COALESCE(auth_user.email, ''),
-    TRUE
+    FALSE
 FROM auth.users AS auth_user
 WHERE auth_user.email_confirmed_at IS NOT NULL
 ON CONFLICT (id) DO NOTHING;
