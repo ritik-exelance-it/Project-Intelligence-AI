@@ -14,6 +14,7 @@ export default function ProjectDetailPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
   const [project, setProject] = useState<Project | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -54,6 +55,11 @@ export default function ProjectDetailPage() {
               : 'Failed to load project',
           );
         }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false);
+        }
       });
     return () => {
       active = false;
@@ -66,10 +72,15 @@ export default function ProjectDetailPage() {
     setSaving(true);
     setError(null);
     try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        throw new Error('Your login session has expired. Please sign in again.');
+      }
+      apiClient.setAuthToken(session.access_token);
       const updated = await projectsApi.update(project.id, {
         name,
-        description: description || undefined,
-        objectives: objectives || undefined,
+        description,
+        objectives,
       });
       setProject(updated);
       setEditing(false);
@@ -85,8 +96,14 @@ export default function ProjectDetailPage() {
     setSaving(true);
     setError(null);
     try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        throw new Error('Your login session has expired. Please sign in again.');
+      }
+      apiClient.setAuthToken(session.access_token);
       await projectsApi.delete(project.id);
       router.replace('/projects');
+      router.refresh();
     } catch (archiveError) {
       setError(archiveError instanceof Error ? archiveError.message : 'Failed to archive project');
       setSaving(false);
@@ -103,6 +120,10 @@ export default function ProjectDetailPage() {
           <ArrowLeft className="w-4 h-4 mr-2" />
           Back to Projects
         </Link>
+
+        {loading && (
+          <div className="text-gray-500">Loading project...</div>
+        )}
 
         {error && (
           <div className="p-4 rounded-md border border-red-200 bg-red-50 text-red-800 dark:bg-red-900/20 dark:text-red-200">
@@ -139,7 +160,15 @@ export default function ProjectDetailPage() {
                     <FolderOpen className="w-8 h-8 text-primary mr-3" />
                     <h1 className="text-2xl font-bold text-gray-900 dark:text-white">{project.name}</h1>
                   </div>
-                  <span className="px-2 py-1 text-xs font-semibold rounded-full bg-green-100 text-green-800">{project.status}</span>
+                  <span
+                    className={`px-2 py-1 text-xs font-semibold rounded-full ${
+                      project.status === 'active'
+                        ? 'bg-green-100 text-green-800'
+                        : 'bg-gray-200 text-gray-800 dark:bg-gray-700 dark:text-gray-200'
+                    }`}
+                  >
+                    {project.status}
+                  </span>
                 </div>
                 {project.description && <p className="text-gray-600 dark:text-gray-400 mb-4">{project.description}</p>}
                 {project.objectives && (

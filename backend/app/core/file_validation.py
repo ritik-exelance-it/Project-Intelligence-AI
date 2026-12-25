@@ -1,6 +1,7 @@
 """Bounded validation for uploaded project documents."""
 import codecs
 import io
+import re
 import struct
 import zipfile
 import zlib
@@ -10,6 +11,9 @@ from fastapi import UploadFile
 
 
 UPLOAD_CHUNK_SIZE = 64 * 1024
+_PDF_UNSAFE_MARKER_RE = re.compile(
+    rb"/(?:javascript|js|launch|embeddedfile)(?=[\s/<>\[\]()%\r\n]|$)"
+)
 _OOXML_MIME_TYPES = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -134,6 +138,7 @@ def _validate_pdf(file_content: bytes) -> None:
     except ImportError as exc:
         raise FileValidationError("PDF parser is unavailable") from exc
 
+    document = None
     try:
         document = fitz.open(stream=file_content, filetype="pdf")
         if document.is_encrypted:
@@ -142,14 +147,17 @@ def _validate_pdf(file_content: bytes) -> None:
             raise FileValidationError("PDF file could not be parsed")
 
         for page in document:
-            if page.get_links():
-                continue
             page.get_text("text")
 
-        raw = file_content
-        lowered = raw.lower()
-        for marker in (b"/javascript", b"/js", b"/launch", b"/embeddedfile"):
-            if marker in lowered:
+        lowered = file_content.lower()
+        if _PDF_UNSAFE_MARKER_RE.search(lowered):
+            raise FileValidationError(
+                "PDF contains unsafe JavaScript, launch actions or embedded files"
+            )
+
+        for xref in range(1, min(document.xref_length(), 5000)):
+            obj_def = document.xref_object(xref, compressed=False)
+            if obj_def and _PDF_UNSAFE_MARKER_RE.search(obj_def.encode("latin-1", "ignore").lower()):
                 raise FileValidationError(
                     "PDF contains unsafe JavaScript, launch actions or embedded files"
                 )
@@ -157,6 +165,9 @@ def _validate_pdf(file_content: bytes) -> None:
         if isinstance(exc, FileValidationError):
             raise
         raise FileValidationError("PDF file is corrupt or could not be parsed") from exc
+    finally:
+        if document is not None:
+            document.close()
 
 
 def _validate_text_encoding(file_content: bytes) -> None:
@@ -214,16 +225,23 @@ def _validate_office_archive(
                         raise UploadLimitExceeded(
                             "Office archive entry exceeds the configured compression ratio"
                         )
-                expanded_size += _validate_zip_entry(
+                entry_expanded_size = _validate_zip_entry(
                     file_content,
                     entry,
                     max_expanded_size_bytes - expanded_size,
                 )
+                if entry_expanded_size > 1024 * 1024:
+                    actual_ratio = entry_expanded_size / max(entry.compress_size, 1)
+                    if actual_ratio > 100:
+                        raise UploadLimitExceeded(
+                            "Office archive entry exceeds the configured compression ratio"
+                        )
+                expanded_size += entry_expanded_size
                 if expanded_size > max_expanded_size_bytes:
                     raise UploadLimitExceeded(
                         "Office archive exceeds the configured expanded-size limit"
                     )
-                if entry.filename.lower().endswith(".bin") and "vbaProject.bin" in entry.filename:
+                if entry.filename.lower().endswith("vbaproject.bin"):
                     raise FileValidationError("Office archive contains VBA macros")
 
                 if entry.filename.lower().endswith((".xml", ".rels", ".dtd")):

@@ -54,12 +54,12 @@ INSERT INTO auth.users (
     ('22222222-2222-4222-8222-222222222222', NULL, 'authenticated',
      'authenticated', 'owner-b@example.test', '', NOW(), NOW(), NOW(), '{}', '{}');
 
-INSERT INTO public.profiles (id, email) VALUES
-    ('11111111-1111-4111-8111-111111111111', 'owner-a@example.test'),
-    ('22222222-2222-4222-8222-222222222222', 'owner-b@example.test')
+INSERT INTO public.profiles (id, email, is_active) VALUES
+    ('11111111-1111-4111-8111-111111111111', 'owner-a@example.test', true),
+    ('22222222-2222-4222-8222-222222222222', 'owner-b@example.test', true)
 ON CONFLICT (id) DO UPDATE
 SET email = EXCLUDED.email,
-    is_active = COALESCE(public.profiles.is_active, false);
+    is_active = EXCLUDED.is_active;
 
 INSERT INTO public.conversations (id, user_id, title) VALUES
     ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',

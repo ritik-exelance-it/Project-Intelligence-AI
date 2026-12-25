@@ -16,7 +16,9 @@ function DocumentsContent() {
   const [documents, setDocuments] = useState<Document[]>([]);
   const [projectNames, setProjectNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
+  const [uploadProjectId, setUploadProjectId] = useState<string>('');
   const [selectedProjectId, setSelectedProjectId] = useState<string>(
     searchParams.get('project_id') || ''
   );
@@ -53,10 +55,11 @@ function DocumentsContent() {
 
   const loadDocuments = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       applyDocuments(await fetchDocuments());
-    } catch (error) {
-      console.error('Failed to load documents:', error);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load documents');
     } finally {
       setLoading(false);
     }
@@ -67,12 +70,13 @@ function DocumentsContent() {
     fetchDocuments()
       .then((result) => {
         if (active) {
+          setError(null);
           applyDocuments(result);
         }
       })
-      .catch((error: unknown) => {
+      .catch((err: unknown) => {
         if (active) {
-          console.error('Failed to load documents:', error);
+          setError(err instanceof Error ? err.message : 'Failed to load documents');
         }
       })
       .finally(() => {
@@ -86,14 +90,12 @@ function DocumentsContent() {
     };
   }, [applyDocuments, fetchDocuments]);
 
-  const handleUploadClick = async () => {
+  const handleUploadClick = () => {
     if (projects.length === 0) {
-      console.error('Create a project before uploading a document');
+      setError('Create a project before uploading a document.');
       return;
     }
-    if (!selectedProjectId) {
-      setSelectedProjectId(projects[0].id);
-    }
+    setUploadProjectId(selectedProjectId || projects[0].id);
     setUploadDialogOpen(true);
   };
 
@@ -140,9 +142,15 @@ function DocumentsContent() {
         </div>
 
 
-        {selectedProjectId && (
+        {error && (
+          <div className="mb-4 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 rounded-md text-sm">
+            {error}
+          </div>
+        )}
+
+        {uploadProjectId && (
           <UploadDialog
-            projectId={selectedProjectId}
+            projectId={uploadProjectId}
             isOpen={uploadDialogOpen}
             onClose={() => setUploadDialogOpen(false)}
             onSuccess={loadDocuments}
@@ -156,11 +164,14 @@ function DocumentsContent() {
               No documents yet
             </h3>
             <p className="text-gray-600 dark:text-gray-400 mb-4">
-              Upload your first document to get started
+              {projects.length === 0
+                ? 'Create a project first before uploading documents'
+                : 'Upload your first document to get started'}
             </p>
             <button 
               onClick={handleUploadClick}
-              className="inline-flex items-center px-4 py-2 bg-primary text-white rounded-md hover:bg-primary/90"
+              disabled={projects.length === 0}
+              className="inline-flex items-center px-4 py-2 bg-primary text-white rounded-md hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Upload className="w-4 h-4 mr-2" />
               Upload Document
@@ -200,7 +211,15 @@ function DocumentsContent() {
                       {projectNames[doc.project_id] || doc.project_id}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
-                      <span className="px-2 inline-flex text-xs leading-5 font-semibold rounded-full bg-green-100 text-green-800">
+                      <span
+                        className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${
+                          doc.status === 'failed' || doc.status === 'rejected'
+                            ? 'bg-red-100 text-red-800'
+                            : doc.status === 'review_required'
+                              ? 'bg-yellow-100 text-yellow-800'
+                              : 'bg-green-100 text-green-800'
+                        }`}
+                      >
                         {doc.status}
                       </span>
                     </td>

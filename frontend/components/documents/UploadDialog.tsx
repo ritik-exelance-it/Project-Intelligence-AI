@@ -16,17 +16,19 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const selectFile = (selectedFile: File) => {
+    setFile(selectedFile);
+    if (!title) {
+      setTitle(selectedFile.name.replace(/\.[^/.]+$/, ''));
+    }
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
-      const selectedFile = e.target.files[0];
-      setFile(selectedFile);
-      
-      // Auto-fill title from filename if empty
-      if (!title) {
-        setTitle(selectedFile.name.replace(/\.[^/.]+$/, ''));
-      }
+      selectFile(e.target.files[0]);
     }
   };
 
@@ -35,6 +37,12 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
     
     if (!file) {
       setError('Please select a file');
+      return;
+    }
+
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
+      setError('Please enter a document title');
       return;
     }
 
@@ -57,7 +65,7 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
       apiClient.setAuthToken(session.access_token);
 
       // Upload document
-      await documentsApi.upload(projectId, title, file, description || undefined);
+      await documentsApi.upload(projectId, trimmedTitle, file, description.trim() || undefined);
 
       // Reset form
       setTitle('');
@@ -76,6 +84,11 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
     }
   };
 
+  const handleClose = () => {
+    setError(null);
+    onClose();
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -86,7 +99,9 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
             Upload Document
           </h2>
           <button
-            onClick={onClose}
+            type="button"
+            aria-label="Close upload dialog"
+            onClick={handleClose}
             className="text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
           >
             <X className="w-5 h-5" />
@@ -104,13 +119,37 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
               File *
             </label>
-            <div className="border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center">
+            <div
+              className={`border-2 border-dashed rounded-lg p-6 text-center ${
+                dragging
+                  ? 'border-primary bg-primary/5'
+                  : 'border-gray-300 dark:border-gray-600'
+              }`}
+              onDragEnter={(event) => {
+                event.preventDefault();
+                setDragging(true);
+              }}
+              onDragOver={(event) => event.preventDefault()}
+              onDragLeave={(event) => {
+                event.preventDefault();
+                setDragging(false);
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                setDragging(false);
+                const droppedFile = event.dataTransfer.files?.[0];
+                if (droppedFile) {
+                  selectFile(droppedFile);
+                }
+              }}
+            >
               {file ? (
                 <div className="flex items-center justify-center space-x-2">
                   <File className="w-5 h-5 text-primary" />
                   <span className="text-sm text-gray-900 dark:text-white">{file.name}</span>
                   <button
                     type="button"
+                    aria-label="Remove selected file"
                     onClick={() => {
                       setFile(null);
                       if (fileInputRef.current) {
@@ -182,7 +221,7 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
           <div className="flex justify-end space-x-3 pt-4">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700"
             >
               Cancel

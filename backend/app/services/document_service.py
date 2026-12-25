@@ -221,8 +221,10 @@ class DocumentService:
                 )
 
             # Generate storage path
-            file_extension = filename.split(".")[-1] if "." in filename else ""
-            storage_filename = f"{document_id}/{uuid.uuid4()}.{file_extension}"
+            file_extension = (
+                f".{filename.rsplit('.', 1)[-1].lower()}" if "." in filename else ""
+            )
+            storage_filename = f"{document_id}/{uuid.uuid4()}{file_extension}"
             
             # Upload to Supabase Storage
             self.db.storage.from_("documents").upload(
@@ -411,9 +413,10 @@ class DocumentService:
             raise Exception("Failed to create document version")
             
         except APIError as e:
+            error_text = f"{e.message or ''} {getattr(e, 'details', '') or ''}"
             if (
                 e.code == "23505"
-                and "uq_document_versions_project_sha256_hash" in (e.message or "")
+                and "uq_document_versions_project_sha256_hash" in error_text
             ):
                 raise DuplicateDocumentError(
                     "A file with identical content already exists in this project"

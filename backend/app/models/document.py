@@ -30,7 +30,7 @@ class Document(DocumentBase):
     id: str
     current_version_id: Optional[str] = None
     status: str
-    uploaded_by: str
+    uploaded_by: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

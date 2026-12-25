@@ -6,7 +6,7 @@ export interface Project {
   objectives?: string;
   tech_stack?: Record<string, any>;
   status: string;
-  created_by: string;
+  created_by?: string | null;
   created_at: string;
   updated_at: string;
 }

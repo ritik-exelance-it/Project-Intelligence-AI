@@ -40,8 +40,8 @@ class Settings(BaseSettings):
     SUPABASE_AUTH_ISSUER: str | None = None
     
     # Ollama Configuration
-    OLLAMA_BASE_URL: str = "http://192.168.41.84:11434"
-    OLLAMA_CHAT_MODEL: str = "qwen3:8b"
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    OLLAMA_CHAT_MODEL: str = "llama3.1:8b"
     OLLAMA_EMBEDDING_MODEL: str = "nomic-embed-text"
     
     # File Upload Configuration
