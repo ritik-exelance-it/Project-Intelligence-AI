@@ -16,17 +16,19 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const selectFile = (selectedFile: File) => {
+    setFile(selectedFile);
+    if (!title) {
+      setTitle(selectedFile.name.replace(/\.[^/.]+$/, ''));
+    }
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
-      const selectedFile = e.target.files[0];
-      setFile(selectedFile);
-      
-      // Auto-fill title from filename if empty
-      if (!title) {
-        setTitle(selectedFile.name.replace(/\.[^/.]+$/, ''));
-      }
+      selectFile(e.target.files[0]);
     }
   };
 
@@ -57,7 +59,7 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
       apiClient.setAuthToken(session.access_token);
 
       // Upload document
-      await documentsApi.upload(projectId, title, file, description || undefined);
+      await documentsApi.upload(projectId, title, file, description);
 
       // Reset form
       setTitle('');
@@ -104,7 +106,30 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
               File *
             </label>
-            <div className="border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center">
+            <div
+              className={`border-2 border-dashed rounded-lg p-6 text-center ${
+                dragging
+                  ? 'border-primary bg-primary/5'
+                  : 'border-gray-300 dark:border-gray-600'
+              }`}
+              onDragEnter={(event) => {
+                event.preventDefault();
+                setDragging(true);
+              }}
+              onDragOver={(event) => event.preventDefault()}
+              onDragLeave={(event) => {
+                event.preventDefault();
+                setDragging(false);
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                setDragging(false);
+                const droppedFile = event.dataTransfer.files?.[0];
+                if (droppedFile) {
+                  selectFile(droppedFile);
+                }
+              }}
+            >
               {file ? (
                 <div className="flex items-center justify-center space-x-2">
                   <File className="w-5 h-5 text-primary" />

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { 
@@ -10,10 +10,30 @@ import {
   Plus,
   History
 } from 'lucide-react';
+import { createClient } from '@/lib/supabase/client';
+import { apiClient } from '@/lib/api-client';
 
 export function Sidebar() {
   const pathname = usePathname();
-  const [conversations, setConversations] = useState<any[]>([]);
+  const [conversations, setConversations] = useState<Array<{ id: string; title: string }>>([]);
+
+  useEffect(() => {
+    const loadConversations = async () => {
+      const supabase = createClient();
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) return;
+      apiClient.setAuthToken(session.access_token);
+      try {
+        const result = await apiClient.get<Array<{ id: string; title: string }>>(
+          '/api/v1/chat/conversations',
+        );
+        setConversations(result || []);
+      } catch {
+        setConversations([]);
+      }
+    };
+    void loadConversations();
+  }, []);
 
   const navigation = [
     { name: 'New Chat', href: '/chat', icon: Plus },
@@ -61,7 +81,7 @@ export function Sidebar() {
             {conversations.map((conv) => (
               <Link
                 key={conv.id}
-                href={`/chat/${conv.id}`}
+                href={`/chat?conversation=${conv.id}`}
                 className="flex items-center px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-md"
               >
                 <MessageSquare className="w-4 h-4 mr-3" />

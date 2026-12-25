@@ -26,7 +26,25 @@
    # 20261222150000_document_version_storage_safety.sql
    # 20261223100000_active_user_data_api.sql
    # 20261223170000_profiles_for_auth_users.sql
+   # 20261225000000_chunks_hnsw_and_integrity.sql
+   # 20261225000001_auth_activation_policy.sql
    ```
+
+## Account activation
+
+New auth users are created with `profiles.is_active = false`. This prevents unapproved
+accounts from accessing projects or documents. Activate a user in the Supabase SQL
+Editor or Table Editor:
+
+```sql
+update public.profiles
+set is_active = true
+where email = 'user@example.com';
+```
+
+Confirm the hosted Supabase project also has signups disabled. In
+`supabase/config.toml`, `enable_signup = false` applies to local Supabase; for hosted
+projects, disable signups in Authentication > Providers or review hosted dashboard settings.
 
 ## Step 2: Backend Setup
 

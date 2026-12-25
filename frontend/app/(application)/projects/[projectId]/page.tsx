@@ -68,8 +68,8 @@ export default function ProjectDetailPage() {
     try {
       const updated = await projectsApi.update(project.id, {
         name,
-        description: description || undefined,
-        objectives: objectives || undefined,
+        description,
+        objectives,
       });
       setProject(updated);
       setEditing(false);
