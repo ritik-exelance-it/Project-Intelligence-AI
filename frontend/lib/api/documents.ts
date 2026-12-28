@@ -1,5 +1,11 @@
 import { apiClient } from '@/lib/api-client';
-import { Document, DocumentUpdate } from '@/types/document';
+import {
+  CurrentUser,
+  Document,
+  DocumentPreview,
+  DocumentUpdate,
+  DocumentValidation,
+} from '@/types/document';
 
 export const documentsApi = {
   list: async (params?: { project_id?: string; status?: string; limit?: number; offset?: number }) => {
@@ -63,5 +69,35 @@ export const documentsApi = {
 
   delete: async (documentId: string) => {
     return apiClient.delete(`/api/v1/documents/${documentId}`);
+  },
+
+  currentUser: async () => {
+    return apiClient.get<CurrentUser>('/api/v1/auth/me');
+  },
+
+  validation: async (documentId: string) => {
+    return apiClient.get<DocumentValidation>(`/api/v1/documents/${documentId}/validation`);
+  },
+
+  preview: async (documentId: string, offset = 0) => {
+    return apiClient.get<DocumentPreview>(`/api/v1/documents/${documentId}/preview`, {
+      params: { offset },
+    });
+  },
+
+  review: async (
+    documentId: string,
+    decision: 'approve' | 'reject',
+    versionId: string,
+    notes?: string,
+  ) => {
+    return apiClient.post(`/api/v1/documents/${documentId}/${decision}`, {
+      version_id: versionId,
+      notes: notes || null,
+    });
+  },
+
+  retry: async (documentId: string) => {
+    return apiClient.post(`/api/v1/documents/${documentId}/retry`);
   },
 };
