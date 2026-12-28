@@ -7,12 +7,13 @@ import clsx from 'clsx';
 
 type ChatComposerProps = {
   isStreaming: boolean;
+  disabled?: boolean;
   scopeLabel: string;
   onSubmit: (value: string) => void;
   onStop: () => void;
 };
 
-export function ChatComposer({ isStreaming, scopeLabel, onSubmit, onStop }: ChatComposerProps) {
+export function ChatComposer({ isStreaming, disabled = false, scopeLabel, onSubmit, onStop }: ChatComposerProps) {
   const [value, setValue] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -40,7 +41,7 @@ export function ChatComposer({ isStreaming, scopeLabel, onSubmit, onStop }: Chat
 
   const submit = () => {
     const content = value.trim();
-    if (!content || isStreaming) return;
+    if (!content || isStreaming || disabled) return;
     onSubmit(content);
     setValue('');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
@@ -130,7 +131,7 @@ export function ChatComposer({ isStreaming, scopeLabel, onSubmit, onStop }: Chat
               ) : (
                 <button
                   type="submit"
-                  disabled={!value.trim()}
+                  disabled={!value.trim() || disabled}
                   aria-label="Send message"
                   className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground"
                 >

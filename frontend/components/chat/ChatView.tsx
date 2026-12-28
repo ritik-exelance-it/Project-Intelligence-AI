@@ -288,6 +288,7 @@ export function ChatView({
 
       <ChatComposer
         isStreaming={isStreaming}
+        disabled={loadingConversation}
         scopeLabel={scopeLabel}
         onSubmit={handleSend}
         onStop={chat.stop}

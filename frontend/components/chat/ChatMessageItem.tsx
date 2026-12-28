@@ -114,7 +114,7 @@ export function ChatMessageItem({
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               {message.content}
             </p>
-            {message.retryable && (
+            {message.retryable && canRegenerate && (
               <button
                 type="button"
                 onClick={() => onRetry(message.id)}
