@@ -7,6 +7,7 @@ from docx import Document
 
 from app.ingestion.trust_checker import (
     extract_document_text,
+    extract_document_text_for_trust,
     normalize_text,
     scan_trust,
     suspicious_url,
@@ -125,3 +126,31 @@ def test_extracts_xlsx_sheet_names_and_cells():
     assert "Notes" in extracted
     assert any(c[0] == "prompt_injection" and c[1] == "review_required" for c in checks)
     assert any(c[0] == "suspicious_url" and c[1] == "review_required" for c in checks)
+
+
+def test_parse_failure_marks_review_required():
+    result = extract_document_text_for_trust(".pdf", b"not a valid pdf")
+    assert result.parse_failed is True
+    assert result.truncated is False
+
+    checks = scan_trust(
+        result.text,
+        parse_failed=result.parse_failed,
+        truncated=result.truncated,
+        parse_error=result.error,
+    )
+    assert any(c[0] == "extraction_integrity" and c[1] == "review_required" for c in checks)
+
+
+def test_truncated_text_marks_review_required():
+    result = extract_document_text_for_trust(".txt", b"a" * 200, max_chars=50)
+    assert result.parse_failed is False
+    assert result.truncated is True
+    assert len(result.text) == 50
+
+    checks = scan_trust(
+        result.text,
+        parse_failed=result.parse_failed,
+        truncated=result.truncated,
+    )
+    assert any(c[0] == "extraction_truncation" and c[1] == "review_required" for c in checks)

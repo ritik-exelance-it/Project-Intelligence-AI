@@ -25,6 +25,7 @@ services:
       - ENVIRONMENT=development
       - SUPABASE_URL=${SUPABASE_URL}
       - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
+      - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}
       - OLLAMA_BASE_URL=http://ollama:11434
     volumes:
       - ./backend:/app
@@ -35,6 +36,25 @@ services:
       - app-network
     restart: unless-stopped
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Background ingestion worker: parses and screens uploaded documents
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: project-intelligence-worker
+    environment:
+      - ENVIRONMENT=development
+      - PYTHONUNBUFFERED=1
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
+      - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}
+    volumes:
+      - ./backend:/app
+    networks:
+      - app-network
+    restart: unless-stopped
+    command: python -m app.workers.ingestion_worker
 
   # Next.js Frontend
   frontend:

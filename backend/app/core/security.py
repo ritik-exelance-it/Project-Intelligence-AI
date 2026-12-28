@@ -27,13 +27,17 @@ jwks_client = jwt.PyJWKClient(
 )
 
 
+ALLOWED_ROLES: frozenset[str] = frozenset({"user", "admin"})
+
+
 class AuthUser:
     """Authenticated user model."""
     
-    def __init__(self, user_id: str, email: str, is_active: bool):
+    def __init__(self, user_id: str, email: str, is_active: bool, role: str = "user"):
         self.user_id = user_id
         self.email = email
         self.is_active = is_active
+        self.role = role if role in ALLOWED_ROLES else "user"
 
 
 async def verify_token(
@@ -94,7 +98,7 @@ async def verify_token(
 
         profile_response = (
             db.table("profiles")
-            .select("id,is_active")
+            .select("id,is_active,role")
             .eq("id", user_id)
             .limit(1)
             .execute()
@@ -109,11 +113,15 @@ async def verify_token(
                 detail="User account is inactive or unavailable",
             )
 
-        logger.info("token_verified", user_id=user_id)
+        raw_role = profile.get("role") if isinstance(profile, dict) else None
+        role = raw_role if isinstance(raw_role, str) and raw_role in ALLOWED_ROLES else "user"
+
+        logger.info("token_verified", user_id=user_id, role=role)
         return AuthUser(
             user_id=user_id,
             email=email,
             is_active=is_active,
+            role=role,
         )
         
     except jwt.ExpiredSignatureError:
@@ -148,4 +156,21 @@ async def get_current_user(
     current_user: AuthUser = Depends(verify_token),
 ) -> AuthUser:
     """Dependency to get current authenticated user."""
+    return current_user
+
+
+async def require_admin(
+    current_user: AuthUser = Depends(get_current_user),
+) -> AuthUser:
+    """Require an active authenticated user with the ``admin`` role."""
+    if current_user.role != "admin":
+        logger.warning(
+            "admin_access_denied",
+            user_id=current_user.user_id,
+            role=current_user.role,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin privileges are required to perform this action",
+        )
     return current_user

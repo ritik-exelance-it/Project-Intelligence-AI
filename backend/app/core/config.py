@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     ALLOWED_EXTENSIONS: str = ".pdf,.docx,.txt,.md,.xlsx,.xls,.csv"
     DOCX_XLSX_MAX_EXPANDED_SIZE_MB: int = Field(default=200, gt=0)
     DOCX_XLSX_MAX_ENTRIES: int = Field(default=1000, gt=0)
+
+    # Background ingestion worker
+    MAX_EXTRACTED_TEXT_CHARS: int = Field(default=2_000_000, gt=0)
+    INGESTION_PARSE_TIMEOUT_SECONDS: int = Field(default=120, gt=0)
+    INGESTION_PARSE_MEMORY_MB: int = Field(default=2048, gt=0)
     
     @property
     def max_file_size_bytes(self) -> int:

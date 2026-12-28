@@ -22,3 +22,4 @@ class UserProfile(BaseModel):
     email: str
     full_name: Optional[str] = None
     is_active: bool = True
+    role: str = "user"

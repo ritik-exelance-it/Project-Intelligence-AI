@@ -7,9 +7,14 @@ import { createClient } from '@/lib/supabase/client';
 import { apiClient } from '@/lib/api-client';
 import { documentsApi } from '@/lib/api/documents';
 import { projectsApi } from '@/lib/api/projects';
-import { Document } from '@/types/document';
+import { CurrentUser, Document } from '@/types/document';
+import { DocumentDetailsPanel } from '@/components/documents/DocumentDetailsPanel';
+import { StatusBadge } from '@/components/documents/StatusBadge';
+import { PROCESSING_STATUSES } from '@/components/documents/status';
 import { UploadDialog } from '@/components/documents/UploadDialog';
 import { Project } from '@/types/project';
+
+const POLL_INTERVAL_MS = 4000;
 
 function DocumentsContent() {
   const searchParams = useSearchParams();
@@ -23,6 +28,8 @@ function DocumentsContent() {
     searchParams.get('project_id') || ''
   );
   const [projects, setProjects] = useState<Project[]>([]);
+  const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
   const supabase = useMemo(() => createClient(), []);
 
   const fetchDocuments = useCallback(async () => {
@@ -89,6 +96,55 @@ function DocumentsContent() {
       active = false;
     };
   }, [applyDocuments, fetchDocuments]);
+
+  // Who is signed in decides which actions are offered; the API enforces it regardless.
+  useEffect(() => {
+    if (loading) return;
+    let active = true;
+    documentsApi
+      .currentUser()
+      .then((user) => {
+        if (active) setCurrentUser(user);
+      })
+      .catch(() => {
+        if (active) setCurrentUser(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [loading]);
+
+  // Update rows in place, without the full-page loading state.
+  const refreshDocuments = useCallback(async () => {
+    const result = await fetchDocuments();
+    applyDocuments(result);
+  }, [applyDocuments, fetchDocuments]);
+
+  const isProcessing = documents.some((doc) => PROCESSING_STATUSES.includes(doc.status));
+
+  useEffect(() => {
+    if (!isProcessing) return;
+    let active = true;
+    let inFlight = false;
+    const timer = window.setInterval(async () => {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
+      try {
+        const result = await fetchDocuments();
+        if (active) applyDocuments(result);
+      } catch {
+        // A missed poll is harmless; the next one tries again.
+      } finally {
+        inFlight = false;
+      }
+    }, POLL_INTERVAL_MS);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [applyDocuments, fetchDocuments, isProcessing]);
+
+  const selectedDocument = documents.find((doc) => doc.id === selectedDocumentId);
 
   const handleUploadClick = () => {
     if (projects.length === 0) {
@@ -157,6 +213,16 @@ function DocumentsContent() {
           />
         )}
 
+        {selectedDocument && (
+          <DocumentDetailsPanel
+            key={selectedDocument.id}
+            document={selectedDocument}
+            currentUser={currentUser}
+            onClose={() => setSelectedDocumentId(null)}
+            onChanged={refreshDocuments}
+          />
+        )}
+
         {documents.length === 0 ? (
           <div className="text-center py-12">
             <FileText className="w-16 h-16 mx-auto text-gray-400 mb-4" />
@@ -198,30 +264,29 @@ function DocumentsContent() {
               </thead>
               <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                 {documents.map((doc) => (
-                  <tr key={doc.id}>
+                  <tr
+                    key={doc.id}
+                    onClick={() => setSelectedDocumentId(doc.id)}
+                    className="cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700/50"
+                  >
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="flex items-center">
                         <FileText className="w-5 h-5 text-gray-400 mr-3" />
-                        <div className="text-sm font-medium text-gray-900 dark:text-white">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedDocumentId(doc.id)}
+                          aria-haspopup="dialog"
+                          className="text-left text-sm font-medium text-gray-900 dark:text-white hover:underline"
+                        >
                           {doc.title}
-                        </div>
+                        </button>
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600 dark:text-gray-400">
                       {projectNames[doc.project_id] || doc.project_id}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
-                      <span
-                        className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${
-                          doc.status === 'failed' || doc.status === 'rejected'
-                            ? 'bg-red-100 text-red-800'
-                            : doc.status === 'review_required'
-                              ? 'bg-yellow-100 text-yellow-800'
-                              : 'bg-green-100 text-green-800'
-                        }`}
-                      >
-                        {doc.status}
-                      </span>
+                      <StatusBadge status={doc.status} />
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600 dark:text-gray-400">
                       {new Date(doc.created_at).toLocaleDateString()}

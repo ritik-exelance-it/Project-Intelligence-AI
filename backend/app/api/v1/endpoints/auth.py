@@ -34,4 +34,5 @@ async def get_current_user_profile(
         id=current_user.user_id,
         email=current_user.email,
         is_active=current_user.is_active,
+        role=current_user.role,
     )
