@@ -63,6 +63,46 @@ async def create_conversation(
     return result.data[0]
 
 
+class ConversationUpdate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=500)
+
+
+@router.patch("/conversations/{conversation_id}")
+async def rename_conversation(
+    conversation_id: UUID,
+    request: ConversationUpdate,
+    current_user: AuthUser = Depends(get_user),
+    db: Client = Depends(get_db),
+) -> dict:
+    result = (
+        db.table("conversations")
+        .update({"title": request.title.strip()})
+        .eq("id", str(conversation_id))
+        .eq("user_id", current_user.user_id)
+        .execute()
+    )
+    if not result.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    return result.data[0]
+
+
+@router.delete("/conversations/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_conversation(
+    conversation_id: UUID,
+    current_user: AuthUser = Depends(get_user),
+    db: Client = Depends(get_db),
+) -> None:
+    result = (
+        db.table("conversations")
+        .delete()
+        .eq("id", str(conversation_id))
+        .eq("user_id", current_user.user_id)
+        .execute()
+    )
+    if not result.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+
+
 @router.post("/stream")
 async def stream_chat(
     request: ChatRequest,
