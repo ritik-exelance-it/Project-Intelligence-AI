@@ -119,6 +119,39 @@ class _FakeReviewDB:
     def table(self, name: str) -> _FakeTableQuery:
         return _FakeTableQuery(self.tables[name])
 
+    def rpc(self, _name: str, params: dict[str, Any]) -> Any:
+        """Stand-in for ``review_document_version``; the SQL test covers the real function."""
+        def outcome() -> dict[str, Any]:
+            doc = next((d for d in self.tables["documents"] if d["id"] == params["p_document_id"]), None)
+            if doc is None:
+                return {"outcome": "not_found", "message": "Document not found"}
+            version = next(v for v in self.tables["document_versions"] if v["id"] == doc["current_version_id"])
+            reviewable = ("pending_review", "review_required")
+            if doc["status"] not in reviewable or version["status"] not in reviewable:
+                return {"outcome": "conflict", "message": "Document is not awaiting review"}
+            if (
+                params["p_decision"] == "approved"
+                and version["status"] == "review_required"
+                and not (params["p_notes"] or "").strip()
+            ):
+                return {"outcome": "notes_required", "message": "Reviewer notes are required"}
+            target = "approved_pending_index" if params["p_decision"] == "approved" else "rejected"
+            doc["status"] = version["status"] = target
+            approval = {
+                "id": str(uuid.uuid4()),
+                "decision": params["p_decision"],
+                "reviewer_id": params["p_reviewer_id"],
+            }
+            self.tables["document_approvals"].append(approval)
+            return {
+                "outcome": "ok",
+                "approval_id": approval["id"],
+                "document_version_id": version["id"],
+                "status": target,
+            }
+
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=outcome()))
+
 
 @pytest.fixture
 def review_env(monkeypatch: pytest.MonkeyPatch):
@@ -304,3 +337,47 @@ def test_version_status_mismatch_rejects_transition(review_env) -> None:
 
     assert response.status_code == 409
     assert db.tables["document_approvals"] == []
+
+
+def test_approving_flagged_document_requires_notes(review_env) -> None:
+    db = review_env.db
+    db.tables["profiles"].append({"id": "admin-1", "is_active": True, "role": "admin"})
+    doc_id, _ = _seed_doc(db, "review_required")
+
+    response = client.post(
+        f"/api/v1/documents/{doc_id}/approve",
+        headers=review_env.make_headers("admin-1"),
+    )
+
+    assert response.status_code == 422
+    assert db.tables["document_approvals"] == []
+
+
+def test_retry_is_limited_to_uploader_or_admin(review_env) -> None:
+    db = review_env.db
+    db.tables["profiles"].append({"id": "member-1", "is_active": True, "role": "user"})
+    doc_id, _ = _seed_doc(db, "failed")
+    db.tables["documents"][0]["uploaded_by"] = "someone-else"
+
+    response = client.post(
+        f"/api/v1/documents/{doc_id}/retry",
+        headers=review_env.make_headers("member-1"),
+    )
+
+    assert response.status_code == 403
+
+
+def test_preview_pages_through_extracted_text(review_env) -> None:
+    db = review_env.db
+    db.tables["profiles"].append({"id": "member-1", "is_active": True, "role": "user"})
+    doc_id, _ = _seed_doc(db, "pending_review")
+    db.tables["document_versions"][0]["extracted_text"] = "abcdefgh"
+
+    response = client.get(
+        f"/api/v1/documents/{doc_id}/preview?offset=2&limit=3",
+        headers=review_env.make_headers("member-1"),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "cde"
+    assert response.json()["total_chars"] == 8

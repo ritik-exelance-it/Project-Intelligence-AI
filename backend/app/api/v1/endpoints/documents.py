@@ -22,7 +22,6 @@ from app.services.document_service import (
 )
 from app.services.project_service import ProjectService
 from app.core.logging import get_logger
-from app.ingestion.trust_checker import extract_document_text_for_trust, scan_trust
 from app.ingestion.validator import validate_document
 
 logger = get_logger(__name__)
@@ -71,7 +70,7 @@ async def upload_document(
         )
 
     try:
-        file_extension, mime_type = validate_file_metadata(
+        _, mime_type = validate_file_metadata(
             filename,
             file.content_type,
             settings.allowed_extensions_list,
@@ -152,34 +151,13 @@ async def upload_document(
             sha256_hash=file_hash,
         )
 
-        trust_extract = extract_document_text_for_trust(file_extension, file_content)
-        trust_checks = scan_trust(
-            trust_extract.text,
-            metadata_texts=[title, description or "", filename],
-            parse_failed=trust_extract.parse_failed,
-            truncated=trust_extract.truncated,
-            parse_error=trust_extract.error,
-        )
-        validation_checks = [
-            *integrity_checks,
-            *trust_checks,
-        ]
-        await service.create_validation_report(
-            document_version_id=document_version.id,
-            checks=validation_checks,
-        )
-        next_status = (
-            "review_required"
-            if any(check[1] == "review_required" for check in validation_checks)
-            else "pending_review"
-        )
-        db.table("document_versions").update({"status": next_status}).eq(
-            "id", document_version.id
-        ).execute()
-        db.table("documents").update({"status": next_status}).eq(
-            "id", document.id
-        ).execute()
-        
+        # Parsing and trust screening run in the background worker, never in the API.
+        db.table("ingestion_jobs").insert({
+            "document_version_id": document_version.id,
+            "job_type": "parse_and_validate",
+            "status": "pending",
+        }).execute()
+
         # Get updated document
         updated_document = await service.get_document(document.id)
         

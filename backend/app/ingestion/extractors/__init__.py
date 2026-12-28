@@ -12,6 +12,21 @@ class DocumentParseError(ValueError):
     """Raised when a document cannot be parsed or has an unsupported format."""
 
 
+# Resource ceilings: a few KB of hostile input must not exhaust the worker.
+MAX_PDF_PAGES = 2_000
+MAX_TABLE_CELLS = 500_000
+
+
+def check_table_budget(row_count: int, column_count: int, used: int = 0) -> int:
+    """Return the running cell total, rejecting tables that would be too large."""
+    total = used + row_count * column_count
+    if total > MAX_TABLE_CELLS:
+        raise DocumentParseError(
+            f"Spreadsheet exceeds the {MAX_TABLE_CELLS:,}-cell processing limit"
+        )
+    return total
+
+
 @dataclass(frozen=True)
 class ParsedDocument:
     """Unified output schema returned by every format-specific extractor."""

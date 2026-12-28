@@ -31,6 +31,44 @@ ALLOWED_VERSION_STATUSES = ALLOWED_DOC_STATUSES | {"processing"}
 ALLOWED_JOB_STATUSES = {"pending", "running", "completed", "failed", "cancelled"}
 
 
+def _column(row: dict[str, Any], name: str) -> Any:
+    if "->>" in name:
+        column, key = name.split("->>")
+        return (row.get(column) or {}).get(key)
+    return row.get(name)
+
+
+def _finalize(db: "_FakeWorkerDB", fn_name: str, params: dict[str, Any]) -> str | None:
+    """Mirror of ``complete_ingestion_job`` / ``fail_ingestion_job`` (real SQL has its own test)."""
+    job = next(j for j in db.tables["ingestion_jobs"] if j["id"] == params["p_job_id"])
+    if job["status"] != "running" or job["attempts"] != params["p_attempt"]:
+        return None
+    version = next(
+        (v for v in db.tables["document_versions"] if v["id"] == job["document_version_id"]), None
+    )
+    if fn_name == "complete_ingestion_job":
+        status = "review_required" if params["p_overall_status"] == "review_required" else "pending_review"
+        db.tables["validation_reports"].append({"overall_status": params["p_overall_status"]})
+        db.tables["validation_checks"].extend(params["p_checks"])
+        version.update(
+            extracted_text=params["p_extracted_text"],
+            extraction_metadata=params["p_extraction_metadata"],
+        )
+        job["status"] = "completed"
+    elif not params["p_permanent"] and params["p_attempt"] < params["p_max_attempts"]:
+        job.update(status="pending", started_at=None, error_message=params["p_error"])
+        return "pending"
+    else:
+        status = "failed"
+        job.update(status="failed", error_message=params["p_error"])
+    if version is not None:
+        version["status"] = status
+        for document in db.tables["documents"]:
+            if document["id"] == version["document_id"]:
+                document["status"] = status
+    return status
+
+
 @dataclass
 class _FakeQuery:
     table_name: str
@@ -40,6 +78,7 @@ class _FakeQuery:
     payload: dict[str, Any] | None = None
     filters: list[tuple[str, Any]] = field(default_factory=list)
     _limit: int | None = None
+    excluded: list[tuple[str, Any]] = field(default_factory=list)
 
     def select(self, *_args: Any, **_kwargs: Any) -> "_FakeQuery":
         self.action = "select"
@@ -57,6 +96,10 @@ class _FakeQuery:
 
     def eq(self, column: str, value: Any) -> "_FakeQuery":
         self.filters.append((column, value))
+        return self
+
+    def neq(self, column: str, value: Any) -> "_FakeQuery":
+        self.excluded.append((column, value))
         return self
 
     def limit(self, count: int) -> "_FakeQuery":
@@ -78,7 +121,8 @@ class _FakeQuery:
             matched = [
                 row
                 for row in self.table
-                if all(row.get(col) == val for col, val in self.filters)
+                if all(_column(row, col) == val for col, val in self.filters)
+                and all(_column(row, col) != val for col, val in self.excluded)
             ]
             if self.action == "select":
                 if self._limit is not None:
@@ -136,6 +180,8 @@ class _FakeWorkerDB:
         class _RpcCall:
             def execute(self_inner) -> SimpleNamespace:
                 with db.lock:
+                    if fn_name in ("complete_ingestion_job", "fail_ingestion_job"):
+                        return SimpleNamespace(data=_finalize(db, fn_name, params))
                     if fn_name == "claim_ingestion_job":
                         max_attempts = params.get("p_max_attempts", 3)
                         job_types = params.get("p_job_types")
@@ -200,7 +246,9 @@ def _seed_job(
     job_id = str(uuid.uuid4())
     storage_path = f"{doc_id}/{filename}"
     db._bucket.blobs[storage_path] = content
-    db.tables["documents"].append({"id": doc_id, "status": "uploaded"})
+    db.tables["documents"].append(
+        {"id": doc_id, "status": "uploaded", "current_version_id": version_id}
+    )
     db.tables["document_versions"].append(
         {
             "id": version_id,
@@ -279,26 +327,57 @@ def test_worker_marks_flagged_content_review_required() -> None:
     assert db.tables["validation_reports"][0]["overall_status"] == "review_required"
 
 
-def test_worker_retries_then_marks_failed_after_max_attempts() -> None:
+def test_worker_retries_transient_errors_then_marks_failed() -> None:
+    db = _FakeWorkerDB()
+    _seed_job(db)
+    db._bucket.blobs.clear()  # storage download now raises
+
+    first = run_once(db, max_attempts=2)
+    assert first is not None and first["status"] == "pending"
+    assert db.tables["ingestion_jobs"][0]["started_at"] is None
+    assert "FileNotFoundError" in db.tables["ingestion_jobs"][0]["error_message"]
+
+    second = run_once(db, max_attempts=2)
+    assert second is not None and second["status"] == "failed"
+    assert db.tables["ingestion_jobs"][0]["attempts"] == 2
+    assert db.tables["documents"][0]["status"] == "failed"
+    assert run_once(db, max_attempts=2) is None
+
+
+def test_corrupt_file_fails_without_retrying() -> None:
     db = _FakeWorkerDB()
     _seed_job(db, filename="broken.pdf", content=b"corrupt pdf bytes")
 
-    first = run_once(db, max_attempts=2)
-    assert first is not None
-    assert first["status"] == "pending"
+    result = run_once(db, max_attempts=3)
+    assert result is not None and result["status"] == "failed"
     assert db.tables["ingestion_jobs"][0]["attempts"] == 1
-    assert db.tables["ingestion_jobs"][0]["started_at"] is None
-    assert db.tables["ingestion_jobs"][0]["error_message"]
-
-    second = run_once(db, max_attempts=2)
-    assert second is not None
-    assert second["status"] == "failed"
-    assert db.tables["ingestion_jobs"][0]["attempts"] == 2
     assert db.tables["document_versions"][0]["status"] == "failed"
-    assert db.tables["documents"][0]["status"] == "failed"
 
-    # Exhausted job is never claimed again.
-    assert run_once(db, max_attempts=2) is None
+
+def test_attempt_that_lost_its_lease_writes_no_results() -> None:
+    db = _FakeWorkerDB()
+    _seed_job(db)
+    job = claim_next_job(db)
+    db.tables["ingestion_jobs"][0]["attempts"] += 1  # recovered and re-claimed elsewhere
+
+    result = process_claimed_job(db, job)
+
+    assert result["status"] == "lease_lost"
+    assert db.tables["validation_reports"] == []
+
+
+def test_identical_text_in_project_is_flagged_as_duplicate() -> None:
+    db = _FakeWorkerDB()
+    _seed_job(db, filename="a.md")
+    _seed_job(db, filename="b.md")
+    for version in db.tables["document_versions"]:
+        version["project_id"] = "project-1"
+
+    run_once(db)
+    run_once(db)
+
+    duplicates = [c for c in db.tables["validation_checks"] if c["check_name"] == "duplicate_content"]
+    assert [c["status"] for c in duplicates] == ["passed", "warning"]
 
 
 def test_recover_stuck_running_jobs_requeues_or_fails() -> None:

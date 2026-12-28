@@ -8,6 +8,7 @@ from typing import Any
 
 from app.ingestion.chunker import Block
 from app.ingestion.extractors import (
+    MAX_PDF_PAGES,
     DocumentParseError,
     ParsedDocument,
     format_markdown_table,
@@ -40,6 +41,8 @@ def extract_pdf(file_content: bytes) -> ParsedDocument:
             raise DocumentParseError("Encrypted PDF files are not supported")
 
         page_count = len(document)
+        if page_count > MAX_PDF_PAGES:
+            raise DocumentParseError(f"PDF exceeds the {MAX_PDF_PAGES}-page processing limit")
         metadata: dict[str, Any] = {}
         if document.metadata:
             for key, value in document.metadata.items():

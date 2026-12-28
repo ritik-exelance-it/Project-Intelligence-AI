@@ -10,6 +10,7 @@ from app.ingestion.chunker import Block
 from app.ingestion.extractors import (
     DocumentParseError,
     ParsedDocument,
+    check_table_budget,
     format_markdown_table,
 )
 from app.ingestion.extractors.text import decode_text_bytes
@@ -70,9 +71,10 @@ def _extract_xlsx(file_content: bytes) -> ParsedDocument:
         blocks: list[Block] = []
         sheets_info: list[dict[str, Any]] = []
 
+        cells_used = 0
         for sheet_name in workbook.sheetnames:
             sheet = workbook[sheet_name]
-            raw_rows = [list(row) for row in sheet.iter_rows(values_only=True)]
+            raw_rows, cells_used = _read_sheet_rows(sheet, cells_used)
             rows = _trim_empty_edges(raw_rows)
             if not rows:
                 sheets_info.append({"name": sheet_name, "row_count": 0, "column_count": 0})
@@ -106,6 +108,24 @@ def _extract_xlsx(file_content: bytes) -> ParsedDocument:
             workbook.close()
 
 
+def _read_sheet_rows(sheet: Any, cells_used: int) -> tuple[list[list[Any]], int]:
+    """Read only populated rows, ignoring the file's (untrusted) declared dimensions."""
+    if hasattr(sheet, "reset_dimensions"):  # chart sheets have no rows
+        sheet.reset_dimensions()
+    rows: list[list[Any]] = []
+    width = 0
+    for row in getattr(sheet, "iter_rows", lambda **_: [])(values_only=True):
+        values = list(row)
+        while values and values[-1] in (None, ""):
+            values.pop()
+        if not values:
+            continue
+        rows.append(values)
+        width = max(width, len(values))
+        check_table_budget(len(rows), width, cells_used)
+    return rows, check_table_budget(len(rows), width, cells_used)
+
+
 def _extract_workbook_properties(workbook: Any) -> dict[str, Any]:
     props = getattr(workbook, "properties", None)
     if props is None:
@@ -130,8 +150,18 @@ def _extract_csv(file_content: bytes) -> ParsedDocument:
             source_format="csv",
         )
 
-    reader = csv.reader(io.StringIO(decoded))
-    rows = _trim_empty_edges([list(row) for row in reader])
+    header = decoded.lstrip().split("\n", 1)[0]
+    delimiter = max(",;\t|", key=header.count) if any(d in header for d in ",;\t|") else ","
+    raw_rows: list[list[Any]] = []
+    width = 0
+    try:
+        for row in csv.reader(io.StringIO(decoded), delimiter=delimiter):
+            raw_rows.append(row)
+            width = max(width, len(row))
+            check_table_budget(len(raw_rows), width)
+    except csv.Error as exc:
+        raise DocumentParseError("CSV file is malformed or has an oversized field") from exc
+    rows = _trim_empty_edges(raw_rows)
     if not rows:
         return ParsedDocument(
             blocks=[],
@@ -175,7 +205,9 @@ def _extract_xls(file_content: bytes) -> ParsedDocument:
 
     blocks: list[Block] = []
     sheets_info: list[dict[str, Any]] = []
+    cells_used = 0
     for sheet_name, df in sheets.items():
+        cells_used = check_table_budget(df.shape[0], df.shape[1], cells_used)
         clean_df = df.where(df.notna(), None)
         rows = _trim_empty_edges(clean_df.values.tolist())
         if not rows:

@@ -17,6 +17,10 @@ _HEADING_STYLE_RE = re.compile(r"^heading\s+(\d+)$", re.IGNORECASE)
 _CODE_STYLE_HINTS = ("code", "verbatim", "preformatted", "source")
 _MONO_FONT_HINTS = ("mono", "courier", "consolas", "menlo", "code", "fixed")
 _W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+_WRAPPER_TAGS = frozenset(
+    f"{_W_NS}{name}" for name in ("sdt", "sdtContent", "customXml", "smartTag", "ins", "moveTo")
+)
 
 
 def extract_docx(file_content: bytes) -> ParsedDocument:
@@ -56,10 +60,10 @@ def extract_docx(file_content: bytes) -> ParsedDocument:
             )
             code_buffer = []
 
-    for child in document.element.body.iterchildren():
+    for child in _iter_body_elements(document.element.body):
         if child.tag == f"{_W_NS}p":
             paragraph = Paragraph(child, document)
-            raw_text = paragraph.text
+            raw_text = _element_text(child)
             text = raw_text.strip()
             if not text:
                 if code_buffer:
@@ -124,6 +128,41 @@ def extract_docx(file_content: bytes) -> ParsedDocument:
         page_count=None,
         source_format="docx",
     )
+
+
+def _iter_body_elements(element: Any):
+    """Yield paragraphs and tables in order, including those inside content controls."""
+    for child in element.iterchildren():
+        if child.tag in (f"{_W_NS}p", f"{_W_NS}tbl"):
+            yield child
+        elif child.tag in _WRAPPER_TAGS:
+            yield from _iter_body_elements(child)
+
+
+def _element_text(element: Any) -> str:
+    """Visible text of a paragraph, including tracked insertions, controls and text boxes.
+
+    ``python-docx``'s ``Paragraph.text`` silently skips those, which both loses content
+    and hides it from trust screening. ``mc:Fallback`` duplicates text boxes, so skip it.
+    """
+    parts: list[str] = []
+    stack = [element]
+    while stack:
+        node = stack.pop()
+        if node.tag == _MC_FALLBACK:
+            continue
+        if node.tag == f"{_W_NS}t":
+            parts.append(node.text or "")
+        elif node.tag == f"{_W_NS}tab":
+            # <w:tab> inside <w:tabs> is a tab-stop definition, not a character.
+            if node.getparent() is not None and node.getparent().tag == f"{_W_NS}r":
+                parts.append("\t")
+        elif node.tag in (f"{_W_NS}br", f"{_W_NS}cr"):
+            parts.append("\n")
+        elif node.tag == f"{_W_NS}p" and parts:
+            parts.append("\n")
+        stack.extend(reversed(list(node)))
+    return "".join(parts)
 
 
 def _extract_core_properties(document: Any) -> dict[str, Any]:
@@ -204,6 +243,6 @@ def _extract_table_rows(table: Any) -> list[list[str]]:
                 cells.append("")
             else:
                 seen_tcs.add(tc_id)
-                cells.append(cell.text)
+                cells.append(_element_text(cell._tc))
         rows.append(cells)
     return rows
