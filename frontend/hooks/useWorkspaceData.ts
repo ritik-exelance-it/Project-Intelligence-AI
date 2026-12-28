@@ -34,7 +34,7 @@ export function useProjects() {
   return { projects: data ?? [], error, isLoading };
 }
 
-const CONVERSATIONS_KEY = 'chat:conversations';
+export const CONVERSATIONS_KEY = 'chat:conversations';
 
 export function useConversations() {
   const { mutate: globalMutate } = useSWRConfig();

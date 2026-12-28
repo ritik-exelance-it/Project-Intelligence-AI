@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '@/lib/api-client';
 import { createClient } from '@/lib/supabase/client';
+import type { ConversationSummary } from '@/hooks/useWorkspaceData';
 
 export type ChatCitation = {
   title: string;
@@ -36,6 +37,7 @@ export type PromptBranch = {
 
 export type ChatMessage = {
   id: number;
+  serverId?: string;
   role: 'user' | 'assistant';
   content: string;
   citations?: ChatCitation[];
@@ -51,9 +53,49 @@ export type ChatMessage = {
   branchIndex?: number;
 };
 
+export type StoredChatMessage = {
+  id: string;
+  conversation_id: string;
+  role: string;
+  content: string;
+  citations?: ChatCitation[] | null;
+  metadata?: Record<string, unknown> | null;
+  created_at?: string;
+};
+
+export type ConversationMessagesPage = {
+  messages: StoredChatMessage[];
+  has_more: boolean;
+  next_cursor: string | null;
+  project_id?: string | null;
+};
+
 type StreamOptions = { projectId?: string; tools?: ChatTool[] };
 
-type ParsedEvent = { chunk?: string; citations?: ChatCitation[] } | null;
+type StreamTarget = {
+  userId?: number;
+  regenerateMessageId?: string;
+  editMessageId?: string;
+};
+
+type UseChatStreamOptions = {
+  onConversationCreated?: (conversation: ConversationSummary) => void;
+};
+
+const MAX_TITLE_LENGTH = 80;
+
+function buildConversationTitle(prompt: string): string {
+  const collapsed = prompt.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= MAX_TITLE_LENGTH) return collapsed;
+  return `${collapsed.slice(0, MAX_TITLE_LENGTH - 3).trimEnd()}...`;
+}
+
+type ParsedEvent = {
+  chunk?: string;
+  citations?: ChatCitation[];
+  user_message_id?: string;
+  assistant_message_id?: string;
+} | null;
 
 function parseSseEvent(event: string): ParsedEvent {
   const data = event
@@ -64,17 +106,55 @@ function parseSseEvent(event: string): ParsedEvent {
   if (!data || data === '[DONE]') return null;
 
   try {
-    const parsed = JSON.parse(data) as { chunk?: unknown; citations?: ChatCitation[] };
-    const result: { chunk?: string; citations?: ChatCitation[] } = {};
+    const parsed = JSON.parse(data) as {
+      chunk?: unknown;
+      citations?: ChatCitation[];
+      user_message_id?: unknown;
+      assistant_message_id?: unknown;
+    };
+    const result: NonNullable<ParsedEvent> = {};
     if (typeof parsed.chunk === 'string') result.chunk = parsed.chunk;
     if (Array.isArray(parsed.citations)) result.citations = parsed.citations;
-    if (result.chunk === undefined && result.citations === undefined) {
+    if (typeof parsed.user_message_id === 'string') result.user_message_id = parsed.user_message_id;
+    if (typeof parsed.assistant_message_id === 'string') {
+      result.assistant_message_id = parsed.assistant_message_id;
+    }
+    if (
+      result.chunk === undefined &&
+      result.citations === undefined &&
+      result.user_message_id === undefined &&
+      result.assistant_message_id === undefined
+    ) {
       result.chunk = data;
     }
     return result;
   } catch {
     return { chunk: data };
   }
+}
+
+function mapStoredMessages(stored: StoredChatMessage[], allocateId: () => number): ChatMessage[] {
+  return stored
+    .filter((item): item is StoredChatMessage & { role: 'user' | 'assistant' } =>
+      item.role === 'user' || item.role === 'assistant',
+    )
+    .map((item) => {
+      const message: ChatMessage = {
+        id: allocateId(),
+        serverId: item.id,
+        role: item.role,
+        content: item.content,
+      };
+      if (Array.isArray(item.citations) && item.citations.length > 0) {
+        message.citations = item.citations;
+      }
+      if (item.role === 'assistant' && !item.content) {
+        message.content = 'The response was stopped before any text arrived.';
+        message.error = true;
+        message.retryable = true;
+      }
+      return message;
+    });
 }
 
 function snapshotVersion(message: ChatMessage): AssistantVersion {
@@ -92,23 +172,84 @@ function withSavedVersion(message: ChatMessage): ChatMessage {
   return { ...message, versions, versionIndex: message.versionIndex ?? 0 };
 }
 
-export function useChatStream() {
+export function useChatStream({ onConversationCreated }: UseChatStreamOptions = {}) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const nextIdRef = useRef(1);
   const abortControllerRef = useRef<AbortController | null>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
   const sendLockRef = useRef(false);
+  const conversationIdRef = useRef<string | null>(null);
+  const onConversationCreatedRef = useRef(onConversationCreated);
 
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
 
   useEffect(() => {
+    onConversationCreatedRef.current = onConversationCreated;
+  }, [onConversationCreated]);
+
+  useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
     };
   }, []);
+
+  const getConversationId = useCallback(() => conversationIdRef.current, []);
+
+  const abortActiveStream = useCallback(() => {
+    const active = abortControllerRef.current;
+    abortControllerRef.current = null;
+    active?.abort();
+    sendLockRef.current = false;
+    setIsStreaming(false);
+  }, []);
+
+  const loadMessages = useCallback(
+    (
+      conversationId: string,
+      stored: StoredChatMessage[],
+      pageInfo?: Pick<ConversationMessagesPage, 'has_more' | 'next_cursor'>,
+    ) => {
+      abortActiveStream();
+      conversationIdRef.current = conversationId;
+      setActiveConversationId(conversationId);
+      nextIdRef.current = 1;
+      setMessages(mapStoredMessages(stored, () => nextIdRef.current++));
+      setHasMoreMessages(Boolean(pageInfo?.has_more));
+      setNextCursor(pageInfo?.next_cursor ?? null);
+    },
+    [abortActiveStream],
+  );
+
+  const prependMessages = useCallback(
+    (
+      conversationId: string,
+      stored: StoredChatMessage[],
+      pageInfo: Pick<ConversationMessagesPage, 'has_more' | 'next_cursor'>,
+    ) => {
+      if (conversationIdRef.current !== conversationId) return;
+      const older = mapStoredMessages(stored, () => nextIdRef.current++);
+      setMessages((current) => [...older, ...current]);
+      setHasMoreMessages(pageInfo.has_more);
+      setNextCursor(pageInfo.next_cursor ?? null);
+    },
+    [],
+  );
+
+  const clearChat = useCallback(() => {
+    abortActiveStream();
+    conversationIdRef.current = null;
+    setActiveConversationId(null);
+    setHasMoreMessages(false);
+    setNextCursor(null);
+    nextIdRef.current = 1;
+    setMessages([]);
+  }, [abortActiveStream]);
 
   const updateMessage = useCallback((id: number, update: (message: ChatMessage) => ChatMessage) => {
     setMessages((current) => current.map((message) => (message.id === id ? update(message) : message)));
@@ -124,7 +265,7 @@ export function useChatStream() {
   }, []);
 
   const streamInto = useCallback(
-    async (assistantId: number, prompt: string, options: StreamOptions) => {
+    async (assistantId: number, prompt: string, options: StreamOptions, target: StreamTarget = {}) => {
       setIsStreaming(true);
       const token = await getAccessToken();
       if (!token) {
@@ -140,24 +281,56 @@ export function useChatStream() {
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      const isCurrent = () => abortControllerRef.current === controller;
       let receivedText = false;
 
       const apply = (parsed: ParsedEvent) => {
-        if (!parsed) return;
+        if (!parsed || !isCurrent()) return;
+        if (parsed.user_message_id && target.userId !== undefined) {
+          const serverId = parsed.user_message_id;
+          updateMessage(target.userId, (message) => ({ ...message, serverId }));
+        }
+        if (parsed.assistant_message_id) {
+          const serverId = parsed.assistant_message_id;
+          updateMessage(assistantId, (message) => ({ ...message, serverId }));
+        }
         if (parsed.chunk) receivedText = true;
-        updateMessage(assistantId, (message) => ({
-          ...message,
-          content: parsed.chunk ? `${message.content}${parsed.chunk}` : message.content,
-          ...(parsed.citations ? { citations: parsed.citations } : {}),
-        }));
+        if (parsed.chunk || parsed.citations) {
+          updateMessage(assistantId, (message) => ({
+            ...message,
+            content: parsed.chunk ? `${message.content}${parsed.chunk}` : message.content,
+            ...(parsed.citations ? { citations: parsed.citations } : {}),
+          }));
+        }
       };
 
       try {
+        let activeConversationId = conversationIdRef.current;
+        if (!activeConversationId) {
+          const created = await apiClient.post<ConversationSummary>(
+            '/api/v1/chat/conversations',
+            {
+              title: buildConversationTitle(prompt),
+              ...(options.projectId ? { project_id: options.projectId } : {}),
+            },
+            { signal: controller.signal },
+          );
+          if (!isCurrent()) return;
+          if (!created?.id) throw new Error('Failed to create conversation');
+          activeConversationId = created.id;
+          conversationIdRef.current = created.id;
+          setActiveConversationId(created.id);
+          onConversationCreatedRef.current?.(created);
+        }
+
         const response = await fetch('/api/v1/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({
             message: prompt,
+            conversation_id: activeConversationId,
+            ...(target.regenerateMessageId ? { regenerate_message_id: target.regenerateMessageId } : {}),
+            ...(target.editMessageId ? { edit_message_id: target.editMessageId } : {}),
             ...(options.projectId ? { project_id: options.projectId } : {}),
             ...(options.tools?.length ? { tools: options.tools } : {}),
           }),
@@ -182,7 +355,8 @@ export function useChatStream() {
         buffer = `${buffer}${decoder.decode()}`.replace(/\r\n/g, '\n');
         if (buffer.trim()) buffer.split('\n\n').forEach((event) => apply(parseSseEvent(event)));
       } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') {
+        if (!isCurrent()) return;
+        if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
           if (!receivedText) {
             updateMessage(assistantId, (message) => ({
               ...message,
@@ -196,10 +370,11 @@ export function useChatStream() {
           updateMessage(assistantId, (message) => ({ ...message, content: detail, error: true }));
         }
       } finally {
-        if (abortControllerRef.current === controller) abortControllerRef.current = null;
-        updateMessage(assistantId, withSavedVersion);
-        sendLockRef.current = false;
-        setIsStreaming(false);
+        if (isCurrent()) {
+          abortControllerRef.current = null;
+          sendLockRef.current = false;
+          setIsStreaming(false);
+        }
       }
     },
     [getAccessToken, updateMessage],
@@ -218,39 +393,42 @@ export function useChatStream() {
         { id: userId, role: 'user', content },
         { id: assistantId, role: 'assistant', content: '' },
       ]);
-      await streamInto(assistantId, content, options);
+      await streamInto(assistantId, content, options, { userId });
     },
     [isStreaming, streamInto],
   );
 
-  /** Generates a new answer for an assistant turn while keeping earlier answers browsable. */
+  /** Replaces an assistant turn in place without inserting the user message again. */
   const regenerate = useCallback(
     async (assistantId: number, options: StreamOptions = {}) => {
       if (isStreaming || sendLockRef.current) return;
       const current = messagesRef.current;
       const index = current.findIndex((message) => message.id === assistantId);
+      const targetAssistant = current[index];
       const prompt = current[index - 1];
-      if (index < 1 || prompt?.role !== 'user') return;
+      if (index < 1 || !targetAssistant || prompt?.role !== 'user') return;
       sendLockRef.current = true;
 
       setMessages((list) =>
         list.slice(0, index + 1).map((message) => {
           if (message.id !== assistantId) return message;
-          const saved = withSavedVersion(message);
-          const versions = saved.versions ?? [];
           return {
-            ...saved,
+            ...message,
             content: '',
             citations: undefined,
             feedback: undefined,
             feedbackDetails: undefined,
             error: false,
-            versions: [...versions, { content: '' }],
-            versionIndex: versions.length,
+            retryable: false,
+            versions: undefined,
+            versionIndex: undefined,
           };
         }),
       );
-      await streamInto(assistantId, prompt.content, options);
+      await streamInto(assistantId, prompt.content, options, {
+        userId: prompt.id,
+        regenerateMessageId: targetAssistant.serverId,
+      });
     },
     [isStreaming, streamInto],
   );
@@ -268,7 +446,7 @@ export function useChatStream() {
     [isStreaming, updateMessage],
   );
 
-  /** Rewrites a prompt, starting a new branch while keeping the old one reachable. */
+  /** Updates a user prompt in place and replaces everything after it with a new reply. */
   const editMessage = useCallback(
     async (userMessageId: number, nextContent: string, options: StreamOptions = {}) => {
       const content = nextContent.trim();
@@ -279,18 +457,16 @@ export function useChatStream() {
       if (index < 0 || original.role !== 'user' || original.content === content) return;
       sendLockRef.current = true;
 
-      const branches = [...(original.branches ?? [])];
-      const activeBranch = original.branchIndex ?? 0;
-      branches[activeBranch] = { content: original.content, tail: current.slice(index + 1) };
-      branches.push({ content, tail: [] });
-
       const assistantId = nextIdRef.current++;
       setMessages([
         ...current.slice(0, index),
-        { ...original, content, branches, branchIndex: branches.length - 1 },
+        { ...original, content, branches: undefined, branchIndex: undefined },
         { id: assistantId, role: 'assistant', content: '' },
       ]);
-      await streamInto(assistantId, content, options);
+      await streamInto(assistantId, content, options, {
+        userId: original.id,
+        editMessageId: original.serverId,
+      });
     },
     [isStreaming, streamInto],
   );
@@ -333,6 +509,13 @@ export function useChatStream() {
     messages,
     setMessages,
     isStreaming,
+    activeConversationId,
+    hasMoreMessages,
+    nextCursor,
+    getConversationId,
+    loadMessages,
+    prependMessages,
+    clearChat,
     sendMessage,
     regenerate,
     selectVersion,
