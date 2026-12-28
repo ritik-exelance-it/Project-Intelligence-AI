@@ -20,6 +20,20 @@ export type FeedbackDetails = {
   comment?: string;
 };
 
+export type ChatTool = 'web_search' | 'deep_research';
+
+export type AssistantVersion = {
+  content: string;
+  citations?: ChatCitation[];
+  feedback?: FeedbackValue;
+  feedbackDetails?: FeedbackDetails;
+};
+
+export type PromptBranch = {
+  content: string;
+  tail: ChatMessage[];
+};
+
 export type ChatMessage = {
   id: number;
   role: 'user' | 'assistant';
@@ -27,9 +41,20 @@ export type ChatMessage = {
   citations?: ChatCitation[];
   feedback?: FeedbackValue;
   feedbackDetails?: FeedbackDetails;
+  error?: boolean;
+  /** Assistant only: every generated answer for this turn. */
+  versions?: AssistantVersion[];
+  versionIndex?: number;
+  /** User only: each edited prompt along with the conversation that followed it. */
+  branches?: PromptBranch[];
+  branchIndex?: number;
 };
 
-function parseSseEvent(event: string): { chunk?: string; citations?: ChatCitation[] } | null {
+type StreamOptions = { projectId?: string; tools?: ChatTool[] };
+
+type ParsedEvent = { chunk?: string; citations?: ChatCitation[] } | null;
+
+function parseSseEvent(event: string): ParsedEvent {
   const data = event
     .split('\n')
     .filter((line) => line.startsWith('data:'))
@@ -51,11 +76,31 @@ function parseSseEvent(event: string): { chunk?: string; citations?: ChatCitatio
   }
 }
 
+function snapshotVersion(message: ChatMessage): AssistantVersion {
+  return {
+    content: message.content,
+    citations: message.citations,
+    feedback: message.feedback,
+    feedbackDetails: message.feedbackDetails,
+  };
+}
+
+function withSavedVersion(message: ChatMessage): ChatMessage {
+  const versions = [...(message.versions ?? [])];
+  versions[message.versionIndex ?? 0] = snapshotVersion(message);
+  return { ...message, versions, versionIndex: message.versionIndex ?? 0 };
+}
+
 export function useChatStream() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const nextIdRef = useRef(1);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const messagesRef = useRef<ChatMessage[]>([]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   useEffect(() => {
     return () => {
@@ -63,121 +108,218 @@ export function useChatStream() {
     };
   }, []);
 
-  const sendMessage = useCallback(async (input: string, projectId?: string) => {
-    const content = input.trim();
-    if (!content || isStreaming) return;
+  const updateMessage = useCallback((id: number, update: (message: ChatMessage) => ChatMessage) => {
+    setMessages((current) => current.map((message) => (message.id === id ? update(message) : message)));
+  }, []);
 
+  const getAccessToken = useCallback(async () => {
     const supabase = createClient();
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session?.access_token) {
-      const errorId = nextIdRef.current++;
-      setMessages((current) => [
-        ...current,
-        { id: errorId, role: 'assistant', content: 'Your login session has expired. Please sign in again.' },
-      ]);
-      return;
-    }
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (session?.access_token) apiClient.setAuthToken(session.access_token);
+    return session?.access_token ?? null;
+  }, []);
 
-    apiClient.setAuthToken(session.access_token);
-    const userId = nextIdRef.current++;
-    const assistantId = nextIdRef.current++;
-    setMessages((current) => [
-      ...current,
-      { id: userId, role: 'user', content },
-      { id: assistantId, role: 'assistant', content: '' },
-    ]);
-    setIsStreaming(true);
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    const applyParsedEvent = (parsed: { chunk?: string; citations?: ChatCitation[] } | null) => {
-      if (!parsed) return;
-      setMessages((current) =>
-        current.map((message) =>
-          message.id === assistantId
-            ? {
-                ...message,
-                content: parsed.chunk ? `${message.content}${parsed.chunk}` : message.content,
-                ...(parsed.citations ? { citations: parsed.citations } : {}),
-              }
-            : message
-        )
-      );
-    };
-
-    try {
-      const response = await fetch('/api/v1/chat/stream', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({
-          message: content,
-          ...(projectId ? { project_id: projectId } : {}),
-        }),
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error(`Chat request failed (${response.status})`);
-      if (!response.body) throw new Error('The chat response did not include a readable stream');
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer = `${buffer}${decoder.decode(value, { stream: true })}`.replace(/\r\n/g, '\n');
-        const events = buffer.split('\n\n');
-        buffer = events.pop() || '';
-
-        for (const event of events) {
-          applyParsedEvent(parseSseEvent(event));
-        }
-      }
-
-      buffer = `${buffer}${decoder.decode()}`.replace(/\r\n/g, '\n');
-      if (buffer.trim()) {
-        for (const event of buffer.split('\n\n')) {
-          applyParsedEvent(parseSseEvent(event));
-        }
-      }
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') {
+  const streamInto = useCallback(
+    async (assistantId: number, prompt: string, options: StreamOptions) => {
+      const token = await getAccessToken();
+      if (!token) {
+        updateMessage(assistantId, (message) => ({
+          ...message,
+          content: 'Your login session has expired. Please sign in again.',
+          error: true,
+        }));
         return;
       }
-      const detail = error instanceof Error ? error.message : 'Chat request failed';
-      setMessages((current) =>
-        current.map((message) =>
-          message.id === assistantId ? { ...message, content: detail } : message
-        )
-      );
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
+
+      setIsStreaming(true);
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const apply = (parsed: ParsedEvent) => {
+        if (!parsed) return;
+        updateMessage(assistantId, (message) => ({
+          ...message,
+          content: parsed.chunk ? `${message.content}${parsed.chunk}` : message.content,
+          ...(parsed.citations ? { citations: parsed.citations } : {}),
+        }));
+      };
+
+      try {
+        const response = await fetch('/api/v1/chat/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            message: prompt,
+            ...(options.projectId ? { project_id: options.projectId } : {}),
+            ...(options.tools?.length ? { tools: options.tools } : {}),
+          }),
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(`Chat request failed (${response.status})`);
+        if (!response.body) throw new Error('The chat response did not include a readable stream');
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer = `${buffer}${decoder.decode(value, { stream: true })}`.replace(/\r\n/g, '\n');
+          const events = buffer.split('\n\n');
+          buffer = events.pop() || '';
+          events.forEach((event) => apply(parseSseEvent(event)));
+        }
+
+        buffer = `${buffer}${decoder.decode()}`.replace(/\r\n/g, '\n');
+        if (buffer.trim()) buffer.split('\n\n').forEach((event) => apply(parseSseEvent(event)));
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'AbortError')) {
+          const detail = error instanceof Error ? error.message : 'Chat request failed';
+          updateMessage(assistantId, (message) => ({ ...message, content: detail, error: true }));
+        }
+      } finally {
+        if (abortControllerRef.current === controller) abortControllerRef.current = null;
+        updateMessage(assistantId, withSavedVersion);
+        setIsStreaming(false);
       }
-      setIsStreaming(false);
-    }
-  }, [isStreaming]);
+    },
+    [getAccessToken, updateMessage],
+  );
+
+  const sendMessage = useCallback(
+    async (input: string, options: StreamOptions = {}) => {
+      const content = input.trim();
+      if (!content || isStreaming) return;
+
+      const userId = nextIdRef.current++;
+      const assistantId = nextIdRef.current++;
+      setMessages((current) => [
+        ...current,
+        { id: userId, role: 'user', content },
+        { id: assistantId, role: 'assistant', content: '' },
+      ]);
+      await streamInto(assistantId, content, options);
+    },
+    [isStreaming, streamInto],
+  );
+
+  /** Generates a new answer for an assistant turn while keeping earlier answers browsable. */
+  const regenerate = useCallback(
+    async (assistantId: number, options: StreamOptions = {}) => {
+      if (isStreaming) return;
+      const current = messagesRef.current;
+      const index = current.findIndex((message) => message.id === assistantId);
+      const prompt = current[index - 1];
+      if (index < 1 || prompt?.role !== 'user') return;
+
+      setMessages((list) =>
+        list.slice(0, index + 1).map((message) => {
+          if (message.id !== assistantId) return message;
+          const saved = withSavedVersion(message);
+          const versions = saved.versions ?? [];
+          return {
+            ...saved,
+            content: '',
+            citations: undefined,
+            feedback: undefined,
+            feedbackDetails: undefined,
+            error: false,
+            versions: [...versions, { content: '' }],
+            versionIndex: versions.length,
+          };
+        }),
+      );
+      await streamInto(assistantId, prompt.content, options);
+    },
+    [isStreaming, streamInto],
+  );
+
+  const selectVersion = useCallback(
+    (assistantId: number, versionIndex: number) => {
+      if (isStreaming) return;
+      updateMessage(assistantId, (message) => {
+        const saved = withSavedVersion(message);
+        const target = saved.versions?.[versionIndex];
+        if (!target) return saved;
+        return { ...saved, ...target, error: false, versionIndex };
+      });
+    },
+    [isStreaming, updateMessage],
+  );
+
+  /** Rewrites a prompt, starting a new branch while keeping the old one reachable. */
+  const editMessage = useCallback(
+    async (userMessageId: number, nextContent: string, options: StreamOptions = {}) => {
+      const content = nextContent.trim();
+      if (!content || isStreaming) return;
+      const current = messagesRef.current;
+      const index = current.findIndex((message) => message.id === userMessageId);
+      const original = current[index];
+      if (index < 0 || original.role !== 'user' || original.content === content) return;
+
+      const branches = [...(original.branches ?? [])];
+      const activeBranch = original.branchIndex ?? 0;
+      branches[activeBranch] = { content: original.content, tail: current.slice(index + 1) };
+      branches.push({ content, tail: [] });
+
+      const assistantId = nextIdRef.current++;
+      setMessages([
+        ...current.slice(0, index),
+        { ...original, content, branches, branchIndex: branches.length - 1 },
+        { id: assistantId, role: 'assistant', content: '' },
+      ]);
+      await streamInto(assistantId, content, options);
+    },
+    [isStreaming, streamInto],
+  );
+
+  const selectBranch = useCallback(
+    (userMessageId: number, branchIndex: number) => {
+      if (isStreaming) return;
+      setMessages((current) => {
+        const index = current.findIndex((message) => message.id === userMessageId);
+        const original = current[index];
+        const target = original?.branches?.[branchIndex];
+        if (!original?.branches || !target) return current;
+
+        const branches = [...original.branches];
+        branches[original.branchIndex ?? 0] = { content: original.content, tail: current.slice(index + 1) };
+        return [
+          ...current.slice(0, index),
+          { ...original, content: target.content, branches, branchIndex },
+          ...target.tail,
+        ];
+      });
+    },
+    [isStreaming],
+  );
 
   const setFeedback = useCallback(
     (messageId: number, feedback: FeedbackValue | undefined, details?: FeedbackDetails) => {
-      setMessages((current) =>
-        current.map((message) =>
-          message.id === messageId
-            ? { ...message, feedback, feedbackDetails: feedback ? details : undefined }
-            : message
-        )
+      updateMessage(messageId, (message) =>
+        withSavedVersion({ ...message, feedback, feedbackDetails: feedback ? details : undefined }),
       );
     },
-    []
+    [updateMessage],
   );
 
   const stop = useCallback(() => {
     abortControllerRef.current?.abort();
   }, []);
 
-  return { messages, setMessages, isStreaming, sendMessage, setFeedback, stop };
+  return {
+    messages,
+    setMessages,
+    isStreaming,
+    sendMessage,
+    regenerate,
+    selectVersion,
+    editMessage,
+    selectBranch,
+    setFeedback,
+    stop,
+  };
 }

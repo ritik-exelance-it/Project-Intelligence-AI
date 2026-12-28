@@ -46,6 +46,10 @@ const config: Config = {
           DEFAULT: "hsl(var(--accent))",
           foreground: "hsl(var(--accent-foreground))",
         },
+        bubble: {
+          DEFAULT: "hsl(var(--bubble))",
+          foreground: "hsl(var(--bubble-foreground))",
+        },
         sidebar: {
           DEFAULT: "hsl(var(--sidebar))",
           foreground: "hsl(var(--sidebar-foreground))",

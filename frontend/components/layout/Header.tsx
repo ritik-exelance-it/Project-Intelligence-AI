@@ -6,6 +6,7 @@ import { createClient } from '@/lib/supabase/client';
 import { ProjectSelector } from '@/components/chat/ProjectSelector';
 import { useWorkspace } from '@/components/layout/WorkspaceProvider';
 import { useProjects } from '@/hooks/useWorkspaceData';
+import { ThemeSwitcher } from '@/components/theme/ThemeSwitcher';
 
 const pageTitles: Record<string, string> = {
   '/projects': 'Projects',
@@ -35,7 +36,7 @@ export function Header({ onOpenSidebar }: { onOpenSidebar: () => void }) {
   };
 
   return (
-    <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-4 md:px-6">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-3 bg-background px-3 md:px-4">
       <div className="flex min-w-0 items-center gap-3">
         <button
           type="button"
@@ -57,15 +58,18 @@ export function Header({ onOpenSidebar }: { onOpenSidebar: () => void }) {
         )}
       </div>
 
-      <button
-        type="button"
-        onClick={handleLogout}
-        className="flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-      >
-        <LogOut className="h-4 w-4" />
-        <span className="hidden sm:inline">Log out</span>
-        <span className="sr-only sm:hidden">Log out</span>
-      </button>
+      <div className="flex items-center gap-1">
+        <ThemeSwitcher />
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          <LogOut className="h-4 w-4" />
+          <span className="hidden sm:inline">Log out</span>
+          <span className="sr-only sm:hidden">Log out</span>
+        </button>
+      </div>
     </header>
   );
 }
