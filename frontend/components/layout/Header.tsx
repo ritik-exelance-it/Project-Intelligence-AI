@@ -1,19 +1,29 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
+import { LogOut, Menu } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
-import { LogOut } from 'lucide-react';
+import { ProjectSelector } from '@/components/chat/ProjectSelector';
+import { useWorkspace } from '@/components/layout/WorkspaceProvider';
+import { useProjects } from '@/hooks/useWorkspaceData';
 
-export function Header() {
+const pageTitles: Record<string, string> = {
+  '/projects': 'Projects',
+  '/documents': 'Documents',
+};
+
+export function Header({ onOpenSidebar }: { onOpenSidebar: () => void }) {
   const router = useRouter();
-  const supabase = createClient();
+  const pathname = usePathname();
+  const { selectedProjectId, setSelectedProjectId } = useWorkspace();
+  const { projects, isLoading } = useProjects();
+  const isChat = pathname === '/chat';
+  const title = Object.entries(pageTitles).find(([prefix]) => pathname.startsWith(prefix))?.[1];
 
   const handleLogout = async () => {
     try {
-      const { error } = await supabase.auth.signOut();
-      if (error) {
-        throw error;
-      }
+      const { error } = await createClient().auth.signOut();
+      if (error) throw error;
       router.push('/login');
       router.refresh();
     } catch (error) {
@@ -25,22 +35,37 @@ export function Header() {
   };
 
   return (
-    <header className="h-16 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-      <div className="flex items-center justify-between h-full px-6">
-        <div className="flex items-center space-x-4">
-          {/* Project selector will go here */}
-        </div>
-        
-        <div className="flex items-center space-x-4">
-          <button
-            onClick={handleLogout}
-            className="flex items-center px-3 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-md transition-colors"
-          >
-            <LogOut className="w-4 h-4 mr-2" />
-            Logout
-          </button>
-        </div>
+    <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-4 md:px-6">
+      <div className="flex min-w-0 items-center gap-3">
+        <button
+          type="button"
+          onClick={onOpenSidebar}
+          aria-label="Open navigation"
+          className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground md:hidden"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+        {isChat ? (
+          <ProjectSelector
+            projects={projects}
+            value={selectedProjectId}
+            onChange={setSelectedProjectId}
+            isLoading={isLoading}
+          />
+        ) : (
+          title && <h1 className="truncate text-base font-semibold">{title}</h1>
+        )}
       </div>
+
+      <button
+        type="button"
+        onClick={handleLogout}
+        className="flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+      >
+        <LogOut className="h-4 w-4" />
+        <span className="hidden sm:inline">Log out</span>
+        <span className="sr-only sm:hidden">Log out</span>
+      </button>
     </header>
   );
 }

@@ -7,6 +7,17 @@ import { createClient } from '@/lib/supabase/client';
 export type ChatCitation = {
   title: string;
   page?: number;
+  section?: string;
+  snippet?: string;
+  project_name?: string;
+  document_id?: string;
+};
+
+export type FeedbackValue = 'up' | 'down';
+
+export type FeedbackDetails = {
+  reason?: string;
+  comment?: string;
 };
 
 export type ChatMessage = {
@@ -14,7 +25,8 @@ export type ChatMessage = {
   role: 'user' | 'assistant';
   content: string;
   citations?: ChatCitation[];
-  feedback?: 'up' | 'down';
+  feedback?: FeedbackValue;
+  feedbackDetails?: FeedbackDetails;
 };
 
 function parseSseEvent(event: string): { chunk?: string; citations?: ChatCitation[] } | null {
@@ -150,13 +162,22 @@ export function useChatStream() {
     }
   }, [isStreaming]);
 
-  const setFeedback = useCallback((messageId: number, feedback: 'up' | 'down') => {
-    setMessages((current) =>
-      current.map((message) =>
-        message.id === messageId ? { ...message, feedback } : message
-      )
-    );
+  const setFeedback = useCallback(
+    (messageId: number, feedback: FeedbackValue | undefined, details?: FeedbackDetails) => {
+      setMessages((current) =>
+        current.map((message) =>
+          message.id === messageId
+            ? { ...message, feedback, feedbackDetails: feedback ? details : undefined }
+            : message
+        )
+      );
+    },
+    []
+  );
+
+  const stop = useCallback(() => {
+    abortControllerRef.current?.abort();
   }, []);
 
-  return { messages, setMessages, isStreaming, sendMessage, setFeedback };
+  return { messages, setMessages, isStreaming, sendMessage, setFeedback, stop };
 }
