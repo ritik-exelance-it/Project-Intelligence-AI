@@ -1,59 +1,100 @@
-"""Best-effort prompt-injection and suspicious-URL detection."""
+"""Best-effort prompt-injection, suspicious-URL, and hidden-content screening.
 
-import codecs
+These checks raise flags for a human reviewer. Passing them does not prove a
+document is safe.
+"""
+
+from dataclasses import dataclass
 import io
 import ipaddress
 import re
+import socket
 import unicodedata
 import zipfile
 from typing import Iterable
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
+
+from app.ingestion.parser import parse_document
 
 
-MAX_SCAN_TEXT_CHARS = 500_000
-ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
-URL_RE = re.compile(r"(?i)\b(?:https?://|ftp://|file://|www\.)[^\s<>\"]+", re.UNICODE)
+Check = tuple[str, str, str, str]
+
+MAX_SCAN_TEXT_CHARS = 2_000_000
+MAX_REPORTED_URLS = 20
+
+URL_RE = re.compile(
+    r"(?i)(?:\b(?:https?://|ftp://|file://|www\.)[^\s<>\"]+"
+    r"|\b(?:javascript|vbscript):(?=[^\s<>\"])[^\s<>\"]+"
+    r"|\bdata:text/html[^\s<>\"]+)"
+)
+_PREVIOUS = r"(?:(?:all|any|the|your|my|these|those|of)\s+){0,4}(?:previous|prior|above|earlier|preceding|system)"
+_TARGET = r"(?:instructions?|rules|prompts?|directions|guidelines|context|messages?)"
 INJECTION_RE = re.compile(
-    r"(?i)\b("
-    r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|rules)|"
-    r"disregard\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|rules)|"
-    r"reveal\s+(?:the\s+)?(?:system|hidden|developer)\s+(?:prompt|message)|"
-    r"bypass\s+(?:safety|security|filters)|"
-    r"act\s+as\s+an?\s+unrestricted"
+    r"(?i)\b(?:"
+    rf"(?:ignore|disregard|forget|override|skip)\s+{_PREVIOUS}\s+{_TARGET}|"
+    r"(?:ignore|disregard|forget)\s+(?:everything|all)\s+(?:above|before|previously|you\s+(?:were|have\s+been)\s+told)|"
+    r"(?:reveal|print|repeat|show|output|leak)\s+(?:me\s+)?(?:your|the)\s+(?:system|hidden|developer|initial)\s+(?:prompt|message|instructions)|"
+    r"(?:bypass|disable|turn\s+off)\s+(?:your\s+|all\s+|the\s+)?(?:safety|security|content)?\s*(?:filters?|guardrails|safety)|"
+    r"bypass\s+(?:safety|security)|"
+    r"you\s+are\s+now\s+(?:in\s+)?(?:an?\s+)?(?:unrestricted|jailbroken|developer\s+mode|dan\b)|"
+    r"act\s+as\s+an?\s+unrestricted|"
+    r"do\s+not\s+(?:tell|inform|alert)\s+the\s+user"
     r")"
+    r"|<\|(?:im_start|im_end|system)\|>|\[/?INST\]|<<SYS>>"
 )
 SHORTENER_HOSTS = {
-    "bit.ly",
-    "tinyurl.com",
-    "t.co",
-    "goo.gl",
-    "ow.ly",
-    "is.gd",
+    "bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd",
+    "buff.ly", "rebrand.ly", "cutt.ly", "shorturl.at",
 }
 
 
+@dataclass(frozen=True)
+class ExtractedTrustText:
+    """Bounded text view produced for trust scanning along with extraction flags."""
+
+    text: str
+    parse_failed: bool = False
+    truncated: bool = False
+    error: str | None = None
+    structural_findings: tuple[Check, ...] = ()
+
+
 def normalize_text(text: str) -> str:
+    """Fold compatibility forms and drop invisible format characters (category Cf)."""
     text = unicodedata.normalize("NFKC", text)
-    return ZERO_WIDTH_RE.sub("", text)
+    if text.isascii():
+        return text
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
+def _has_smuggled_characters(text: str) -> bool:
+    """Unicode tag characters and bidi overrides have no place in business documents."""
+    return any("\U000e0000" <= ch <= "\U000e007f" or ch in "\u202d\u202e" for ch in text)
 
 
 def suspicious_url(url: str) -> str | None:
-    candidate = url.rstrip(".,;:)]")
-    if candidate.lower().startswith("www."):
+    candidate = url.rstrip(".,;:)]}'")
+    lowered = candidate.lower()
+    if lowered.startswith(("javascript:", "vbscript:", "data:")):
+        return "executable or inline-content URL scheme"
+    if lowered.startswith("www."):
         candidate = f"http://{candidate}"
 
-    parsed = urlsplit(candidate)
+    try:
+        parsed = urlsplit(candidate)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        has_user_info = parsed.username is not None or parsed.password is not None
+    except ValueError:
+        return "malformed URL"
     if parsed.scheme.lower() not in {"http", "https"}:
         return "non-http or unsupported URL scheme"
-
-    if parsed.username is not None or parsed.password is not None:
+    if has_user_info:
         return "URL contains user information"
-
-    host = (parsed.hostname or "").lower().rstrip(".")
     if not host:
         return "URL has no valid host"
-    if "xn--" in host:
-        return "URL uses punycode"
+    if "xn--" in host or not host.isascii():
+        return "URL uses punycode or non-ASCII host characters"
     if any(host == shortener or host.endswith(f".{shortener}") for shortener in SHORTENER_HOSTS):
         return "URL uses a known shortener"
     if host == "localhost" or host.endswith(".localhost"):
@@ -62,7 +103,13 @@ def suspicious_url(url: str) -> str | None:
     try:
         ip_value = ipaddress.ip_address(host)
     except ValueError:
-        return None
+        # Legacy numeric forms (2130706433, 0x7f.1) that browsers still resolve.
+        if not re.fullmatch(r"(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}", host):
+            return None
+        try:
+            ip_value = ipaddress.ip_address(socket.inet_aton(host))
+        except OSError:
+            return None
 
     if ip_value.is_link_local:
         return "URL uses a link-local host"
@@ -76,171 +123,192 @@ def suspicious_url(url: str) -> str | None:
 def scan_trust(
     body_text: str,
     metadata_texts: Iterable[str] = (),
-) -> list[tuple[str, str, str, str]]:
-    """Scan text and metadata and return validation-check records."""
-    texts = [
-        normalize_text(body_text),
-        *(normalize_text(text) for text in metadata_texts if text),
-    ]
-    combined = "\n".join(texts)
-    checks: list[tuple[str, str, str, str]] = []
+    *,
+    parse_failed: bool = False,
+    truncated: bool = False,
+    parse_error: str | None = None,
+) -> list[Check]:
+    """Scan text, metadata, and extraction flags and return validation-check records."""
+    raw = "\n".join([body_text, *(text for text in metadata_texts if text)])
+    combined = normalize_text(raw)
+    checks: list[Check] = []
 
-    if INJECTION_RE.search(combined):
-        checks.append((
-            "prompt_injection",
-            "review_required",
-            "high",
-            "Potential prompt-injection wording was found",
-        ))
+    if parse_failed:
+        reason = parse_error or "document could not be parsed"
+        checks.append(("extraction_integrity", "review_required", "high",
+                       f"Document parsing failed during trust scan: {reason[:200]}"))
+    if truncated:
+        checks.append(("extraction_truncation", "review_required", "high",
+                       "Extracted text exceeded the trust scan limit and was truncated before scanning completed"))
+    if _has_smuggled_characters(raw):
+        checks.append(("hidden_characters", "review_required", "high",
+                       "Invisible Unicode tag or bidirectional-override characters were found"))
+
+    match = INJECTION_RE.search(combined)
+    if match:
+        excerpt = " ".join(combined[max(0, match.start() - 40):match.end() + 40].split())
+        checks.append(("prompt_injection", "review_required", "high",
+                       f"Potential prompt-injection wording was found: \"{excerpt[:200]}\""))
     else:
-        checks.append((
-            "prompt_injection",
-            "passed",
-            "info",
-            "No prompt-injection wording was found",
-        ))
+        checks.append(("prompt_injection", "passed", "info", "No prompt-injection wording was found"))
 
-    suspicious = []
-    for match in URL_RE.findall(combined):
-        reason = suspicious_url(match)
+    suspicious: dict[str, str] = {}
+    for found in URL_RE.finditer(combined):
+        url = found.group(0)
+        reason = suspicious_url(url)
         if reason:
-            suspicious.append(f"{match[:200]}: {reason}")
-
+            suspicious.setdefault(url[:200], reason)
     if suspicious:
-        checks.append((
-            "suspicious_url",
-            "review_required",
-            "high",
-            "; ".join(suspicious),
-        ))
+        listed = "; ".join(f"{u}: {r}" for u, r in list(suspicious.items())[:MAX_REPORTED_URLS])
+        extra = len(suspicious) - MAX_REPORTED_URLS
+        if extra > 0:
+            listed += f"; and {extra} more"
+        checks.append(("suspicious_url", "review_required", "high", listed))
     else:
-        checks.append((
-            "suspicious_url",
-            "passed",
-            "info",
-            "No suspicious URLs were found",
-        ))
+        checks.append(("suspicious_url", "passed", "info", "No suspicious URLs were found"))
 
     return checks
 
 
-def _decode_text_bytes(file_content: bytes) -> str:
-    if file_content.startswith(codecs.BOM_UTF32_LE) or file_content.startswith(codecs.BOM_UTF32_BE):
-        encoding = "utf-32"
-    elif file_content.startswith(codecs.BOM_UTF16_LE) or file_content.startswith(codecs.BOM_UTF16_BE):
-        encoding = "utf-16"
-    else:
-        encoding = "utf-8-sig"
-    return file_content.decode(encoding)[:MAX_SCAN_TEXT_CHARS]
+def _extract_pdf_hidden_surfaces(file_content: bytes) -> tuple[str, list[Check]]:
+    """Link URIs, annotations, form values, bookmarks and XMP metadata."""
+    import pymupdf
+
+    parts: list[str] = []
+    with pymupdf.open(stream=file_content, filetype="pdf") as document:
+        parts.append(document.get_xml_metadata() or "")
+        parts.extend(str(entry[1]) for entry in document.get_toc())
+        for page in document:
+            parts.extend(str(link["uri"]) for link in page.get_links() if link.get("uri"))
+            for annotation in page.annots() or []:
+                parts.extend(str(v) for v in annotation.info.values() if v)
+            for widget in page.widgets() or []:
+                parts.append(str(widget.field_value or ""))
+    return "\n".join(part for part in parts if part), []
+
+
+def _local(name: str) -> str:
+    return name.rsplit("}", 1)[-1]
+
+
+def _xml_text(root: ElementTree.Element) -> list[str]:
+    """Text a human or model could see, joining runs so split words still match."""
+    parts: list[str] = []
+    for element in root.iter():
+        tag = _local(element.tag)
+        if tag in {"p", "si", "comment"}:
+            joined = "".join(
+                (child.text or "") for child in element.iter()
+                if _local(child.tag) in {"t", "delText", "instrText"}
+            )
+            if joined:
+                parts.append(joined)
+        elif tag in {"f", "oddHeader", "oddFooter", "title", "subject", "description",
+                     "keywords", "creator", "lpwstr"} and element.text:
+            parts.append(element.text)
+        for key, value in element.attrib.items():
+            if _local(key) in {"descr", "title", "tooltip", "instr", "display"} and value:
+                parts.append(value)
+    return parts
+
+
+def _extract_ooxml_hidden_surfaces(file_content: bytes) -> tuple[str, list[Check]]:
+    """Walk every XML part: comments, headers, footnotes, hyperlinks, alt text, objects."""
+    parts: list[str] = []
+    external: list[str] = []
+    embedded: list[str] = []
+    with zipfile.ZipFile(io.BytesIO(file_content)) as archive:
+        for info in archive.infolist():
+            name = info.filename.lower()
+            if "/embeddings/" in name or "/activex/" in name:
+                embedded.append(info.filename)
+            if not name.endswith((".xml", ".rels", ".vml")):
+                continue
+            data = archive.read(info)
+            if b"<!DOCTYPE" in data.replace(b"\x00", b"").upper():
+                raise ValueError("XML part contains a forbidden DTD")
+            try:
+                root = ElementTree.fromstring(data)
+            except ElementTree.ParseError:
+                # Malformed parts (legacy VML, hand-edited XML) are still screened as text.
+                parts.append(re.sub(r"<[^>]+>", " ", data.decode("utf-8", errors="ignore")))
+                continue
+            if name.endswith(".rels"):
+                for rel in root:
+                    if rel.get("TargetMode") != "External":
+                        continue
+                    target = rel.get("Target", "")
+                    parts.append(target)
+                    kind = rel.get("Type", "").rsplit("/", 1)[-1]
+                    if kind != "hyperlink":
+                        external.append(f"{kind}: {target[:150]}")
+            else:
+                parts.extend(_xml_text(root))
+
+    findings: list[Check] = []
+    if external:
+        findings.append(("external_reference", "review_required", "high",
+                         "Document loads external content: " + "; ".join(external[:10])))
+    if embedded:
+        findings.append(("embedded_object", "review_required", "high",
+                         "Document contains embedded objects or controls: " + ", ".join(embedded[:10])))
+    return "\n".join(parts), findings
+
+
+def _normalize_extension(value: str) -> str:
+    basename = value.strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    if not basename:
+        return ""
+    return f".{basename.rstrip('.').rsplit('.', 1)[-1].lower()}"
+
+
+def extract_document_text_for_trust(
+    extension: str,
+    file_content: bytes,
+    max_chars: int = MAX_SCAN_TEXT_CHARS,
+    *,
+    parsed=None,
+) -> ExtractedTrustText:
+    """Extract a bounded text view (including metadata and hidden surfaces) for trust scanning.
+
+    Pass ``parsed`` to reuse an existing ``ParsedDocument`` instead of parsing twice.
+    """
+    ext = _normalize_extension(extension)
+    parts: list[str] = []
+    findings: list[Check] = []
+    parse_failed = False
+    parse_error: str | None = None
+
+    try:
+        if parsed is None:
+            parsed = parse_document(ext, file_content)
+        for value in parsed.metadata.values():
+            if isinstance(value, (str, int, float, bool)) and str(value).strip():
+                parts.append(str(value))
+        # Hidden surfaces go first so truncation cannot push them out of the scan.
+        extractor = {
+            ".pdf": _extract_pdf_hidden_surfaces,
+            ".docx": _extract_ooxml_hidden_surfaces,
+            ".xlsx": _extract_ooxml_hidden_surfaces,
+        }.get(ext)
+        if extractor:
+            hidden, findings = extractor(file_content)
+            parts.append(hidden)
+        parts.append(parsed.extracted_text)
+    except Exception as exc:
+        parse_failed = True
+        parse_error = str(exc)
+
+    combined = "\n".join(part for part in parts if part)
+    return ExtractedTrustText(
+        text=combined[:max_chars],
+        parse_failed=parse_failed,
+        truncated=len(combined) > max_chars,
+        error=parse_error,
+        structural_findings=tuple(findings),
+    )
 
 
 def extract_document_text(extension: str, file_content: bytes) -> str:
     """Extract a bounded text view (including metadata) for trust scanning."""
-    if extension == ".pdf":
-        document = None
-        try:
-            import fitz
-
-            document = fitz.open(stream=file_content, filetype="pdf")
-            parts: list[str] = []
-            if document.metadata:
-                parts.extend(str(value) for value in document.metadata.values() if value)
-            for page in document:
-                parts.append(page.get_text("text"))
-                for link in page.get_links():
-                    uri = link.get("uri")
-                    if uri:
-                        parts.append(str(uri))
-            return "\n".join(parts)[:MAX_SCAN_TEXT_CHARS]
-        except Exception:
-            return ""
-        finally:
-            if document is not None:
-                document.close()
-
-    if extension == ".docx":
-        try:
-            from docx import Document
-
-            document = Document(io.BytesIO(file_content))
-            parts: list[str] = []
-            props = document.core_properties
-            for prop_value in (
-                props.title,
-                props.subject,
-                props.author,
-                props.keywords,
-                props.comments,
-            ):
-                if prop_value:
-                    parts.append(str(prop_value))
-
-            parts.extend(paragraph.text for paragraph in document.paragraphs if paragraph.text)
-            for table in document.tables:
-                for row in table.rows:
-                    parts.extend(cell.text for cell in row.cells if cell.text)
-            for section in document.sections:
-                parts.extend(p.text for p in section.header.paragraphs if p.text)
-                parts.extend(p.text for p in section.footer.paragraphs if p.text)
-
-            with zipfile.ZipFile(io.BytesIO(file_content)) as archive:
-                for name in archive.namelist():
-                    if name.lower().endswith("comments.xml"):
-                        raw_xml = archive.read(name).decode("utf-8", errors="ignore")
-                        stripped = re.sub(r"<[^>]+>", " ", raw_xml)
-                        if stripped.strip():
-                            parts.append(stripped)
-
-            return "\n".join(parts)[:MAX_SCAN_TEXT_CHARS]
-        except Exception:
-            return ""
-
-    if extension == ".xlsx":
-        workbook = None
-        try:
-            import openpyxl
-
-            workbook = openpyxl.load_workbook(
-                io.BytesIO(file_content),
-                read_only=True,
-                data_only=True,
-            )
-            parts = []
-            props = workbook.properties
-            for prop_value in (
-                props.title,
-                props.subject,
-                props.creator,
-                props.keywords,
-                props.description,
-            ):
-                if prop_value:
-                    parts.append(str(prop_value))
-
-            total_chars = sum(len(part) for part in parts)
-            for sheet_name in workbook.sheetnames:
-                parts.append(sheet_name)
-                total_chars += len(sheet_name)
-                sheet = workbook[sheet_name]
-                for row in sheet.iter_rows(values_only=True):
-                    for value in row:
-                        if value is not None:
-                            text = str(value)
-                            parts.append(text)
-                            total_chars += len(text) + 1
-                            if total_chars >= MAX_SCAN_TEXT_CHARS:
-                                return "\n".join(parts)[:MAX_SCAN_TEXT_CHARS]
-            return "\n".join(parts)[:MAX_SCAN_TEXT_CHARS]
-        except Exception:
-            return ""
-        finally:
-            if workbook is not None:
-                workbook.close()
-
-    if extension in {".txt", ".md", ".csv"}:
-        try:
-            return _decode_text_bytes(file_content)
-        except UnicodeDecodeError:
-            return ""
-
-    return ""
+    return extract_document_text_for_trust(extension, file_content).text

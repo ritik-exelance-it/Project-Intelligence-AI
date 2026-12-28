@@ -11,6 +11,7 @@ from fastapi import UploadFile
 
 
 UPLOAD_CHUNK_SIZE = 64 * 1024
+MAX_PDF_OBJECTS = 200_000
 _PDF_UNSAFE_MARKER_RE = re.compile(
     rb"/(?:javascript|js|launch|embeddedfile)(?=[\s/<>\[\]()%\r\n]|$)"
 )
@@ -155,14 +156,17 @@ def _validate_pdf(file_content: bytes) -> None:
                 "PDF contains unsafe JavaScript, launch actions or embedded files"
             )
 
-        for xref in range(1, min(document.xref_length(), 5000)):
+        # Every object must be checked: compressed object streams hide from the raw scan.
+        if document.xref_length() > MAX_PDF_OBJECTS:
+            raise UploadLimitExceeded("PDF contains more objects than the configured limit")
+        for xref in range(1, document.xref_length()):
             obj_def = document.xref_object(xref, compressed=False)
             if obj_def and _PDF_UNSAFE_MARKER_RE.search(obj_def.encode("latin-1", "ignore").lower()):
                 raise FileValidationError(
                     "PDF contains unsafe JavaScript, launch actions or embedded files"
                 )
-    except (FileValidationError, RuntimeError, ValueError, struct.error) as exc:
-        if isinstance(exc, FileValidationError):
+    except (FileValidationError, UploadLimitExceeded, RuntimeError, ValueError, struct.error) as exc:
+        if isinstance(exc, (FileValidationError, UploadLimitExceeded)):
             raise
         raise FileValidationError("PDF file is corrupt or could not be parsed") from exc
     finally:
@@ -246,7 +250,8 @@ def _validate_office_archive(
 
                 if entry.filename.lower().endswith((".xml", ".rels", ".dtd")):
                     member = archive.read(entry)
-                    upper = member.upper()
+                    # Dropping NULs also exposes declarations hidden in UTF-16/32 XML.
+                    upper = member.replace(b"\x00", b"").upper()
                     if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
                         raise FileValidationError(
                             "Office archive XML contains a forbidden DTD or ENTITY"
