@@ -119,7 +119,7 @@ export function DocumentDetailsPanel({
     if (!current) return;
     setLoadingMore(true);
     try {
-      const next = await documentsApi.preview(document.id, current.preview.text.length);
+      const next = await documentsApi.preview(document.id, loadedChars);
       if (next) {
         setDetails((previous) =>
           previous && previous.preview.document_version_id === next.document_version_id
@@ -135,6 +135,8 @@ export function DocumentDetailsPanel({
   };
 
   const jobError = current?.validation.job?.error_message;
+  // The API counts code points; String.length counts UTF-16 units and differs on emoji.
+  const loadedChars = current ? Array.from(current.preview.text).length : 0;
 
   return (
     <dialog
@@ -222,7 +224,7 @@ export function DocumentDetailsPanel({
                 ) : (
                   <p className="text-sm text-gray-500">No extracted content yet.</p>
                 )}
-                {current.preview.text.length < current.preview.total_chars && (
+                {loadedChars < current.preview.total_chars && (
                   <button
                     type="button"
                     onClick={() => void loadMore()}
