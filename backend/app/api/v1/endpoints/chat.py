@@ -1,6 +1,7 @@
 """Chat streaming endpoint stub."""
 
 import asyncio
+import json
 import re
 from datetime import datetime, timezone
 from typing import Optional
@@ -21,6 +22,7 @@ router = APIRouter()
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=10000)
     project_id: Optional[UUID] = None
+    conversation_id: Optional[UUID] = None
 
 
 class ConversationCreate(BaseModel):
@@ -31,9 +33,40 @@ class ConversationCreate(BaseModel):
 
 
 CONVERSATION_FIELDS = "id,title,scope,project_id,archived_at,created_at"
+MESSAGE_FIELDS = "id,conversation_id,role,content,citations,metadata,created_at"
 SEARCH_CONVERSATION_LIMIT = 500
 SEARCH_RESULT_LIMIT = 50
 SNIPPET_RADIUS = 60
+
+
+def require_owned_conversation(db: Client, conversation_id: UUID, user_id: str) -> dict:
+    """Return the conversation row if it belongs to user_id, else raise 404."""
+    result = (
+        db.table("conversations")
+        .select(CONVERSATION_FIELDS)
+        .eq("id", str(conversation_id))
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    if not result.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    return result.data[0]
+
+
+def save_message(db: Client, conversation_id: str, role: str, content: str) -> dict:
+    """Persist a single chat message row."""
+    result = (
+        db.table("messages")
+        .insert({"conversation_id": conversation_id, "role": role, "content": content})
+        .execute()
+    )
+    if not result.data:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to save message",
+        )
+    return result.data[0]
 
 
 @router.get("/conversations")
@@ -191,12 +224,35 @@ async def delete_conversation(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
 
+@router.get("/conversations/{conversation_id}/messages")
+async def list_conversation_messages(
+    conversation_id: UUID,
+    current_user: AuthUser = Depends(get_user),
+    db: Client = Depends(get_db),
+) -> list[dict]:
+    """Return ordered messages for a conversation owned by the current user."""
+    require_owned_conversation(db, conversation_id, current_user.user_id)
+    result = (
+        db.table("messages")
+        .select(MESSAGE_FIELDS)
+        .eq("conversation_id", str(conversation_id))
+        .order("created_at", desc=False)
+        .execute()
+    )
+    return result.data or []
+
+
 @router.post("/stream")
 async def stream_chat(
     request: ChatRequest,
     current_user: AuthUser = Depends(get_user),
+    db: Client = Depends(get_db),
 ) -> StreamingResponse:
-    del current_user
+    conversation_id: Optional[str] = None
+    if request.conversation_id is not None:
+        require_owned_conversation(db, request.conversation_id, current_user.user_id)
+        conversation_id = str(request.conversation_id)
+        save_message(db, conversation_id, "user", request.message)
 
     async def generate():
         response = (
@@ -204,10 +260,18 @@ async def stream_chat(
             "The retrieval and language-model pipeline is the next implementation step. "
             f"Received: {request.message}"
         )
-        import json
-        for chunk in (response[i:i + 24] for i in range(0, len(response), 24)):
-            yield f"data: {json.dumps({'chunk': chunk}, ensure_ascii=False)}\n\n"
-            await asyncio.sleep(0.02)
+        sent: list[str] = []
+        try:
+            for chunk in (response[i:i + 24] for i in range(0, len(response), 24)):
+                sent.append(chunk)
+                yield f"data: {json.dumps({'chunk': chunk}, ensure_ascii=False)}\n\n"
+                await asyncio.sleep(0.02)
+        except BaseException:
+            if conversation_id is not None and sent:
+                save_message(db, conversation_id, "assistant", "".join(sent))
+            raise
+        if conversation_id is not None:
+            save_message(db, conversation_id, "assistant", response)
         yield "event: done\ndata: [DONE]\n\n"
 
     return StreamingResponse(

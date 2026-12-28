@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '@/lib/api-client';
 import { createClient } from '@/lib/supabase/client';
+import type { ConversationSummary } from '@/hooks/useWorkspaceData';
 
 export type ChatCitation = {
   title: string;
@@ -51,7 +52,29 @@ export type ChatMessage = {
   branchIndex?: number;
 };
 
+export type StoredChatMessage = {
+  id: string;
+  conversation_id: string;
+  role: string;
+  content: string;
+  citations?: ChatCitation[] | null;
+  metadata?: Record<string, unknown> | null;
+  created_at?: string;
+};
+
 type StreamOptions = { projectId?: string; tools?: ChatTool[] };
+
+type UseChatStreamOptions = {
+  onConversationCreated?: (conversation: ConversationSummary) => void;
+};
+
+const MAX_TITLE_LENGTH = 80;
+
+function buildConversationTitle(prompt: string): string {
+  const collapsed = prompt.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= MAX_TITLE_LENGTH) return collapsed;
+  return `${collapsed.slice(0, MAX_TITLE_LENGTH - 3).trimEnd()}...`;
+}
 
 type ParsedEvent = { chunk?: string; citations?: ChatCitation[] } | null;
 
@@ -92,23 +115,74 @@ function withSavedVersion(message: ChatMessage): ChatMessage {
   return { ...message, versions, versionIndex: message.versionIndex ?? 0 };
 }
 
-export function useChatStream() {
+export function useChatStream({ onConversationCreated }: UseChatStreamOptions = {}) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const nextIdRef = useRef(1);
   const abortControllerRef = useRef<AbortController | null>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
   const sendLockRef = useRef(false);
+  const conversationIdRef = useRef<string | null>(null);
+  const onConversationCreatedRef = useRef(onConversationCreated);
 
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
 
   useEffect(() => {
+    onConversationCreatedRef.current = onConversationCreated;
+  }, [onConversationCreated]);
+
+  useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
     };
   }, []);
+
+  const getConversationId = useCallback(() => conversationIdRef.current, []);
+
+  const abortActiveStream = useCallback(() => {
+    const active = abortControllerRef.current;
+    abortControllerRef.current = null;
+    active?.abort();
+    sendLockRef.current = false;
+    setIsStreaming(false);
+  }, []);
+
+  const loadMessages = useCallback(
+    (conversationId: string, stored: StoredChatMessage[]) => {
+      abortActiveStream();
+      conversationIdRef.current = conversationId;
+      nextIdRef.current = 1;
+      const mapped: ChatMessage[] = stored
+        .filter((item): item is StoredChatMessage & { role: 'user' | 'assistant' } =>
+          item.role === 'user' || item.role === 'assistant',
+        )
+        .map((item) => {
+          const message: ChatMessage = {
+            id: nextIdRef.current++,
+            role: item.role,
+            content: item.content,
+          };
+          if (Array.isArray(item.citations) && item.citations.length > 0) {
+            message.citations = item.citations;
+          }
+          if (item.role === 'assistant') {
+            return withSavedVersion(message);
+          }
+          return message;
+        });
+      setMessages(mapped);
+    },
+    [abortActiveStream],
+  );
+
+  const clearChat = useCallback(() => {
+    abortActiveStream();
+    conversationIdRef.current = null;
+    nextIdRef.current = 1;
+    setMessages([]);
+  }, [abortActiveStream]);
 
   const updateMessage = useCallback((id: number, update: (message: ChatMessage) => ChatMessage) => {
     setMessages((current) => current.map((message) => (message.id === id ? update(message) : message)));
@@ -140,10 +214,11 @@ export function useChatStream() {
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      const isCurrent = () => abortControllerRef.current === controller;
       let receivedText = false;
 
       const apply = (parsed: ParsedEvent) => {
-        if (!parsed) return;
+        if (!parsed || !isCurrent()) return;
         if (parsed.chunk) receivedText = true;
         updateMessage(assistantId, (message) => ({
           ...message,
@@ -153,11 +228,29 @@ export function useChatStream() {
       };
 
       try {
+        let activeConversationId = conversationIdRef.current;
+        if (!activeConversationId) {
+          const created = await apiClient.post<ConversationSummary>(
+            '/api/v1/chat/conversations',
+            {
+              title: buildConversationTitle(prompt),
+              ...(options.projectId ? { project_id: options.projectId } : {}),
+            },
+            { signal: controller.signal },
+          );
+          if (!isCurrent()) return;
+          if (!created?.id) throw new Error('Failed to create conversation');
+          activeConversationId = created.id;
+          conversationIdRef.current = created.id;
+          onConversationCreatedRef.current?.(created);
+        }
+
         const response = await fetch('/api/v1/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({
             message: prompt,
+            conversation_id: activeConversationId,
             ...(options.projectId ? { project_id: options.projectId } : {}),
             ...(options.tools?.length ? { tools: options.tools } : {}),
           }),
@@ -182,7 +275,8 @@ export function useChatStream() {
         buffer = `${buffer}${decoder.decode()}`.replace(/\r\n/g, '\n');
         if (buffer.trim()) buffer.split('\n\n').forEach((event) => apply(parseSseEvent(event)));
       } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') {
+        if (!isCurrent()) return;
+        if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
           if (!receivedText) {
             updateMessage(assistantId, (message) => ({
               ...message,
@@ -196,10 +290,12 @@ export function useChatStream() {
           updateMessage(assistantId, (message) => ({ ...message, content: detail, error: true }));
         }
       } finally {
-        if (abortControllerRef.current === controller) abortControllerRef.current = null;
-        updateMessage(assistantId, withSavedVersion);
-        sendLockRef.current = false;
-        setIsStreaming(false);
+        if (isCurrent()) {
+          abortControllerRef.current = null;
+          updateMessage(assistantId, withSavedVersion);
+          sendLockRef.current = false;
+          setIsStreaming(false);
+        }
       }
     },
     [getAccessToken, updateMessage],
@@ -333,6 +429,9 @@ export function useChatStream() {
     messages,
     setMessages,
     isStreaming,
+    getConversationId,
+    loadMessages,
+    clearChat,
     sendMessage,
     regenerate,
     selectVersion,

@@ -134,11 +134,19 @@ function ConversationList() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const activeId = searchParams.get('conversation');
+  const { projects, isLoading: projectsLoading } = useProjects();
   const { conversations: allConversations, isLoading, renameConversation, archiveConversation, deleteConversation } =
     useConversations();
-  const conversations = allConversations.filter((conversation) => !conversation.project_id);
+  const activeProjectIds = new Set(
+    projects.filter((project) => project.status !== 'archived').map((project) => project.id),
+  );
+  const conversations = projectsLoading
+    ? []
+    : allConversations.filter(
+        (conversation) => !conversation.project_id || !activeProjectIds.has(conversation.project_id),
+      );
 
-  if (isLoading) {
+  if (isLoading || projectsLoading) {
     return (
       <ul className="flex flex-col gap-3 px-3 pt-2" aria-label="Loading conversations">
         {[0, 1, 2, 3].map((row) => (
@@ -189,10 +197,16 @@ export function Sidebar({ open, onClose }: SidebarProps) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [archivedOpen, setArchivedOpen] = useState(false);
 
-  const handleOpenProject = (projectId: string) => {
-    startNewChat();
-    setSelectedProjectId(projectId);
+  const resetToNewChat = () => {
+    const onChatWithConversation =
+      pathname === '/chat' && new URLSearchParams(window.location.search).has('conversation');
+    if (!onChatWithConversation) startNewChat();
     router.push('/chat');
+  };
+
+  const handleOpenProject = (projectId: string) => {
+    setSelectedProjectId(projectId);
+    resetToNewChat();
     onClose();
   };
 
@@ -214,8 +228,7 @@ export function Sidebar({ open, onClose }: SidebarProps) {
   }, []);
 
   const handleNewChat = () => {
-    startNewChat();
-    router.push('/chat');
+    resetToNewChat();
     onClose();
   };
 
