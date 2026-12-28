@@ -37,11 +37,12 @@ export default function LoginPage() {
 
       router.replace('/chat');
       router.refresh();
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const errorMessage = err instanceof Error ? err.message : '';
       const message =
-        err?.message?.toLowerCase().includes('fetch')
+        errorMessage.toLowerCase().includes('fetch')
           ? 'Cannot reach Supabase Auth. Check that the Supabase URL is reachable.'
-          : err?.message || 'Failed to sign in';
+          : errorMessage || 'Failed to sign in';
       setError(message);
     } finally {
       setLoading(false);
