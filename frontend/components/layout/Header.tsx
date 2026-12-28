@@ -7,6 +7,8 @@ import { ProjectSelector } from '@/components/chat/ProjectSelector';
 import { useWorkspace } from '@/components/layout/WorkspaceProvider';
 import { useProjects } from '@/hooks/useWorkspaceData';
 import { ThemeSwitcher } from '@/components/theme/ThemeSwitcher';
+import { useSWRConfig } from 'swr';
+import { apiClient } from '@/lib/api-client';
 
 const pageTitles: Record<string, string> = {
   '/projects': 'Projects',
@@ -15,6 +17,7 @@ const pageTitles: Record<string, string> = {
 
 export function Header({ onOpenSidebar }: { onOpenSidebar: () => void }) {
   const router = useRouter();
+  const { cache, mutate } = useSWRConfig();
   const pathname = usePathname();
   const { selectedProjectId, setSelectedProjectId } = useWorkspace();
   const { projects, isLoading } = useProjects();
@@ -25,6 +28,11 @@ export function Header({ onOpenSidebar }: { onOpenSidebar: () => void }) {
     try {
       const { error } = await createClient().auth.signOut();
       if (error) throw error;
+      for (const key of Array.from(cache.keys())) {
+        await mutate(key, undefined, { revalidate: false });
+        cache.delete(key);
+      }
+      apiClient.clearAuthToken();
       router.push('/login');
       router.refresh();
     } catch (error) {

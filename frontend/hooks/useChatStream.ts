@@ -42,6 +42,7 @@ export type ChatMessage = {
   feedback?: FeedbackValue;
   feedbackDetails?: FeedbackDetails;
   error?: boolean;
+  retryable?: boolean;
   /** Assistant only: every generated answer for this turn. */
   versions?: AssistantVersion[];
   versionIndex?: number;
@@ -97,6 +98,7 @@ export function useChatStream() {
   const nextIdRef = useRef(1);
   const abortControllerRef = useRef<AbortController | null>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
+  const sendLockRef = useRef(false);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -123,6 +125,7 @@ export function useChatStream() {
 
   const streamInto = useCallback(
     async (assistantId: number, prompt: string, options: StreamOptions) => {
+      setIsStreaming(true);
       const token = await getAccessToken();
       if (!token) {
         updateMessage(assistantId, (message) => ({
@@ -130,15 +133,18 @@ export function useChatStream() {
           content: 'Your login session has expired. Please sign in again.',
           error: true,
         }));
+        sendLockRef.current = false;
+        setIsStreaming(false);
         return;
       }
 
-      setIsStreaming(true);
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      let receivedText = false;
 
       const apply = (parsed: ParsedEvent) => {
         if (!parsed) return;
+        if (parsed.chunk) receivedText = true;
         updateMessage(assistantId, (message) => ({
           ...message,
           content: parsed.chunk ? `${message.content}${parsed.chunk}` : message.content,
@@ -176,13 +182,23 @@ export function useChatStream() {
         buffer = `${buffer}${decoder.decode()}`.replace(/\r\n/g, '\n');
         if (buffer.trim()) buffer.split('\n\n').forEach((event) => apply(parseSseEvent(event)));
       } catch (error) {
-        if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          if (!receivedText) {
+            updateMessage(assistantId, (message) => ({
+              ...message,
+              content: 'The response was stopped before any text arrived.',
+              error: true,
+              retryable: true,
+            }));
+          }
+        } else {
           const detail = error instanceof Error ? error.message : 'Chat request failed';
           updateMessage(assistantId, (message) => ({ ...message, content: detail, error: true }));
         }
       } finally {
         if (abortControllerRef.current === controller) abortControllerRef.current = null;
         updateMessage(assistantId, withSavedVersion);
+        sendLockRef.current = false;
         setIsStreaming(false);
       }
     },
@@ -192,7 +208,8 @@ export function useChatStream() {
   const sendMessage = useCallback(
     async (input: string, options: StreamOptions = {}) => {
       const content = input.trim();
-      if (!content || isStreaming) return;
+      if (!content || isStreaming || sendLockRef.current) return;
+      sendLockRef.current = true;
 
       const userId = nextIdRef.current++;
       const assistantId = nextIdRef.current++;
@@ -209,11 +226,12 @@ export function useChatStream() {
   /** Generates a new answer for an assistant turn while keeping earlier answers browsable. */
   const regenerate = useCallback(
     async (assistantId: number, options: StreamOptions = {}) => {
-      if (isStreaming) return;
+      if (isStreaming || sendLockRef.current) return;
       const current = messagesRef.current;
       const index = current.findIndex((message) => message.id === assistantId);
       const prompt = current[index - 1];
       if (index < 1 || prompt?.role !== 'user') return;
+      sendLockRef.current = true;
 
       setMessages((list) =>
         list.slice(0, index + 1).map((message) => {
@@ -254,11 +272,12 @@ export function useChatStream() {
   const editMessage = useCallback(
     async (userMessageId: number, nextContent: string, options: StreamOptions = {}) => {
       const content = nextContent.trim();
-      if (!content || isStreaming) return;
+      if (!content || isStreaming || sendLockRef.current) return;
       const current = messagesRef.current;
       const index = current.findIndex((message) => message.id === userMessageId);
       const original = current[index];
       if (index < 0 || original.role !== 'user' || original.content === content) return;
+      sendLockRef.current = true;
 
       const branches = [...(original.branches ?? [])];
       const activeBranch = original.branchIndex ?? 0;

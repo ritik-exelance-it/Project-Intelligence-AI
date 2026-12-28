@@ -1,34 +1,46 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { MessageSquare, Search, SquarePen } from 'lucide-react';
+import { Loader2, MessageSquare, Search, SquarePen } from 'lucide-react';
 import clsx from 'clsx';
-import type { ConversationSummary } from '@/hooks/useWorkspaceData';
+import { useChatSearch, useConversations, type ConversationSearchResult } from '@/hooks/useWorkspaceData';
 
 type SearchChatsDialogProps = {
   open: boolean;
-  conversations: ConversationSummary[];
   onClose: () => void;
   onNewChat: () => void;
 };
 
-export function SearchChatsDialog({ open, conversations, onClose, onNewChat }: SearchChatsDialogProps) {
+const RECENT_LIMIT = 12;
+const SEARCH_DEBOUNCE_MS = 200;
+
+export function SearchChatsDialog({ open, onClose, onNewChat }: SearchChatsDialogProps) {
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const router = useRouter();
+  const { conversations } = useConversations();
+  const { results: searchResults, isLoading: searching, error } = useChatSearch(debouncedQuery);
 
-  const results = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    return conversations.filter((item) => !normalized || (item.title || '').toLowerCase().includes(normalized));
-  }, [conversations, query]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(query), SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const hasQuery = query.trim().length > 0;
+  const results: ConversationSearchResult[] = hasQuery
+    ? (searchResults ?? [])
+    : conversations.slice(0, RECENT_LIMIT);
+  const pending = hasQuery && (searching || query !== debouncedQuery);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open && !dialog.open) {
       setQuery('');
+      setDebouncedQuery('');
       setActiveIndex(0);
       dialog.showModal();
     } else if (!open && dialog.open) {
@@ -77,6 +89,7 @@ export function SearchChatsDialog({ open, conversations, onClose, onNewChat }: S
           placeholder="Search chats..."
           className="h-14 flex-1 bg-transparent text-[15px] outline-none placeholder:text-muted-foreground"
         />
+        {pending && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" aria-label="Searching" />}
         <kbd className="rounded-md border border-border px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">Esc</kbd>
       </div>
 
@@ -92,7 +105,9 @@ export function SearchChatsDialog({ open, conversations, onClose, onNewChat }: S
           <SquarePen className="h-4 w-4 text-muted-foreground" />
           New chat
         </button>
-        {results.length > 0 && <p className="px-3 pb-1 pt-3 text-xs font-medium text-muted-foreground">Chats</p>}
+        {results.length > 0 && (
+          <p className="px-3 pb-1 pt-3 text-xs font-medium text-muted-foreground">{hasQuery ? 'Results' : 'Recent'}</p>
+        )}
         <ul role="listbox" aria-label="Matching chats" className="flex flex-col gap-0.5">
           {results.map((conversation, index) => (
             <li key={conversation.id} role="option" aria-selected={index === activeIndex}>
@@ -101,17 +116,29 @@ export function SearchChatsDialog({ open, conversations, onClose, onNewChat }: S
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => openConversation(conversation.id)}
                 className={clsx(
-                  'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm',
+                  'flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left text-sm',
                   index === activeIndex ? 'bg-muted' : 'hover:bg-muted',
                 )}
               >
-                <MessageSquare className="h-4 w-4 shrink-0 text-muted-foreground" />
-                <span className="truncate">{conversation.title || 'Untitled conversation'}</span>
+                <MessageSquare className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="truncate">{conversation.title || 'Untitled conversation'}</span>
+                  {conversation.snippet && (
+                    <span className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                      {conversation.snippet}
+                    </span>
+                  )}
+                </span>
               </button>
             </li>
           ))}
         </ul>
-        {query && results.length === 0 && (
+        {hasQuery && error && (
+          <p role="alert" className="px-3 py-6 text-center text-sm text-destructive">
+            Search failed. Try again.
+          </p>
+        )}
+        {hasQuery && !pending && !error && results.length === 0 && (
           <p className="px-3 py-6 text-center text-sm text-muted-foreground">No chats match &ldquo;{query}&rdquo;</p>
         )}
       </div>

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { useChatStream } from '@/hooks/useChatStream';
-import type { ChatMessage, ChatTool } from '@/hooks/useChatStream';
+import type { ChatMessage } from '@/hooks/useChatStream';
 import { useWorkspace } from '@/components/layout/WorkspaceProvider';
 import { useProjects } from '@/hooks/useWorkspaceData';
 import { ChatEmptyState } from '@/components/chat/ChatEmptyState';
@@ -15,12 +15,11 @@ export function ChatView({ initialMessages }: { initialMessages?: ChatMessage[] 
   const { messages, setMessages, isStreaming } = chat;
   const { selectedProjectId } = useWorkspace();
   const { projects } = useProjects();
-  const [tools, setTools] = useState<ChatTool[]>([]);
   const [atBottom, setAtBottom] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const scopeLabel = projects.find((project) => project.id === selectedProjectId)?.name ?? 'All projects';
-  const options = { projectId: selectedProjectId || undefined, tools };
+  const options = { projectId: selectedProjectId || undefined };
   const lastAssistantId = [...messages].reverse().find((message) => message.role === 'assistant')?.id;
 
   useEffect(() => {
@@ -64,6 +63,7 @@ export function ChatView({ initialMessages }: { initialMessages?: ChatMessage[] 
                   canRegenerate={message.id === lastAssistantId}
                   onFeedback={chat.setFeedback}
                   onRegenerate={(id) => void chat.regenerate(id, options)}
+                  onRetry={(id) => void chat.regenerate(id, options)}
                   onSelectVersion={chat.selectVersion}
                   onEdit={(id, content) => void chat.editMessage(id, content, options)}
                   onSelectBranch={chat.selectBranch}
@@ -88,8 +88,6 @@ export function ChatView({ initialMessages }: { initialMessages?: ChatMessage[] 
       <ChatComposer
         isStreaming={isStreaming}
         scopeLabel={scopeLabel}
-        tools={tools}
-        onToolsChange={setTools}
         onSubmit={handleSend}
         onStop={chat.stop}
       />

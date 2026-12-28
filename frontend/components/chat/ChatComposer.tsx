@@ -2,25 +2,17 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowUp, Globe, Plus, Search as Telescope, Square, Upload, X } from 'lucide-react';
+import { ArrowUp, Plus, Square, Upload } from 'lucide-react';
 import clsx from 'clsx';
-import type { ChatTool } from '@/hooks/useChatStream';
-
-const TOOLS: { id: ChatTool; label: string; description: string; icon: typeof Globe }[] = [
-  { id: 'web_search', label: 'Web search', description: 'Look beyond your documents', icon: Globe },
-  { id: 'deep_research', label: 'Deep research', description: 'Multi-step, thorough analysis', icon: Telescope },
-];
 
 type ChatComposerProps = {
   isStreaming: boolean;
   scopeLabel: string;
-  tools: ChatTool[];
-  onToolsChange: (tools: ChatTool[]) => void;
   onSubmit: (value: string) => void;
   onStop: () => void;
 };
 
-export function ChatComposer({ isStreaming, scopeLabel, tools, onToolsChange, onSubmit, onStop }: ChatComposerProps) {
+export function ChatComposer({ isStreaming, scopeLabel, onSubmit, onStop }: ChatComposerProps) {
   const [value, setValue] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -52,12 +44,6 @@ export function ChatComposer({ isStreaming, scopeLabel, tools, onToolsChange, on
     onSubmit(content);
     setValue('');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
-  };
-
-  const toggleTool = (tool: ChatTool) => {
-    onToolsChange(tools.includes(tool) ? tools.filter((item) => item !== tool) : [...tools, tool]);
-    setMenuOpen(false);
-    textareaRef.current?.focus();
   };
 
   const placeholder = scopeLabel.toLowerCase() === 'all projects' ? 'Ask anything across your projects' : `Ask about ${scopeLabel}`;
@@ -126,53 +112,9 @@ export function ChatComposer({ isStreaming, scopeLabel, tools, onToolsChange, on
                     </span>
                   </button>
                   <div className="my-1 h-px bg-border" role="separator" />
-                  {TOOLS.map((tool) => {
-                    const Icon = tool.icon;
-                    const active = tools.includes(tool.id);
-                    return (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={active}
-                        onClick={() => toggleTool(tool.id)}
-                        className={clsx(
-                          'flex items-center gap-3 rounded-xl px-2.5 py-2 text-left text-sm hover:bg-muted',
-                          active && 'bg-primary/10',
-                        )}
-                      >
-                        <Icon className={clsx('h-4 w-4', active ? 'text-primary' : 'text-muted-foreground')} />
-                        <span className="flex flex-col">
-                          <span className="font-medium">{tool.label}</span>
-                          <span className="text-xs text-muted-foreground">{tool.description}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
                 </div>
               )}
             </div>
-
-            {TOOLS.filter((tool) => tools.includes(tool.id)).map((tool) => {
-              const Icon = tool.icon;
-              return (
-                <span
-                  key={tool.id}
-                  className="flex items-center gap-1.5 rounded-full bg-primary/10 py-1 pl-2.5 pr-1 text-xs font-medium text-primary"
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">{tool.label}</span>
-                  <button
-                    type="button"
-                    onClick={() => toggleTool(tool.id)}
-                    aria-label={`Turn off ${tool.label}`}
-                    className="rounded-full p-0.5 hover:bg-primary/15"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
-              );
-            })}
 
             <div className="ml-auto">
               {isStreaming ? (

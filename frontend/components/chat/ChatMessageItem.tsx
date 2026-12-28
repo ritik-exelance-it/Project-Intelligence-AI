@@ -2,7 +2,7 @@
 
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, RefreshCw } from 'lucide-react';
 import type { ChatMessage, FeedbackDetails, FeedbackValue } from '@/hooks/useChatStream';
 import { BrandMark } from '@/components/layout/BrandMark';
 import { CitationList } from '@/components/chat/CitationCard';
@@ -56,6 +56,7 @@ type ChatMessageItemProps = {
   canRegenerate: boolean;
   onFeedback: (messageId: number, value: FeedbackValue | undefined, details?: FeedbackDetails) => void;
   onRegenerate: (messageId: number) => void;
+  onRetry: (messageId: number) => void;
   onSelectVersion: (messageId: number, index: number) => void;
   onEdit: (messageId: number, content: string) => void;
   onSelectBranch: (messageId: number, index: number) => void;
@@ -68,6 +69,7 @@ export function ChatMessageItem({
   canRegenerate,
   onFeedback,
   onRegenerate,
+  onRetry,
   onSelectVersion,
   onEdit,
   onSelectBranch,
@@ -104,13 +106,26 @@ export function ChatMessageItem({
             Searching your documents
           </div>
         ) : message.error ? (
-          <p
-            role="alert"
-            className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm leading-relaxed text-destructive"
-          >
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            {message.content}
-          </p>
+          <div className="flex flex-col items-start gap-2">
+            <p
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm leading-relaxed text-destructive"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              {message.content}
+            </p>
+            {message.retryable && (
+              <button
+                type="button"
+                onClick={() => onRetry(message.id)}
+                disabled={busy}
+                className="flex items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:opacity-40"
+              >
+                <RefreshCw className="h-4 w-4" />
+                Retry
+              </button>
+            )}
+          </div>
         ) : (
           <div className="flex flex-col gap-4 text-[15px] text-foreground">
             <ReactMarkdown components={markdownComponents}>{message.content}</ReactMarkdown>

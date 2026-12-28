@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
+import { Archive, MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
 import clsx from 'clsx';
 import type { ConversationSummary } from '@/hooks/useWorkspaceData';
 
@@ -10,10 +10,11 @@ type ConversationItemProps = {
   conversation: ConversationSummary;
   active: boolean;
   onRename: (title: string) => void;
+  onArchive: () => void;
   onDelete: () => void;
 };
 
-export function ConversationItem({ conversation, active, onRename, onDelete }: ConversationItemProps) {
+export function ConversationItem({ conversation, active, onRename, onArchive, onDelete }: ConversationItemProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -130,6 +131,18 @@ export function ConversationItem({ conversation, active, onRename, onDelete }: C
               >
                 <Pencil className="h-4 w-4 text-muted-foreground" />
                 Rename
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onArchive();
+                }}
+                className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-muted"
+              >
+                <Archive className="h-4 w-4 text-muted-foreground" />
+                Archive
               </button>
               <button
                 type="button"

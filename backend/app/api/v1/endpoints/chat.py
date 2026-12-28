@@ -1,12 +1,14 @@
 """Chat streaming endpoint stub."""
 
 import asyncio
+import re
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from supabase import Client
 
 from app.api.deps import get_db, get_user
@@ -22,22 +24,92 @@ class ChatRequest(BaseModel):
 
 
 class ConversationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: str = Field(..., min_length=1, max_length=500)
+    project_id: Optional[UUID] = None
+
+
+CONVERSATION_FIELDS = "id,title,scope,project_id,archived_at,created_at"
+SEARCH_CONVERSATION_LIMIT = 500
+SEARCH_RESULT_LIMIT = 50
+SNIPPET_RADIUS = 60
 
 
 @router.get("/conversations")
 async def list_conversations(
+    archived: bool = Query(False),
     current_user: AuthUser = Depends(get_user),
     db: Client = Depends(get_db),
 ) -> list[dict]:
-    result = (
+    query = db.table("conversations").select(CONVERSATION_FIELDS).eq("user_id", current_user.user_id)
+    query = query.not_.is_("archived_at", "null") if archived else query.is_("archived_at", "null")
+    result = query.order("created_at", desc=True).execute()
+    return result.data or []
+
+
+def normalize_search_term(raw: str) -> str:
+    """Strip LIKE/PostgREST wildcard characters so user input is matched literally."""
+    return " ".join(re.sub(r"[%_*\\]", " ", raw).split())
+
+
+def build_snippet(content: str, term: str) -> str:
+    position = content.lower().find(term.lower())
+    if position < 0:
+        return content[: SNIPPET_RADIUS * 2].strip()
+    start = max(position - SNIPPET_RADIUS, 0)
+    end = min(position + len(term) + SNIPPET_RADIUS, len(content))
+    snippet = " ".join(content[start:end].split())
+    return f"{'...' if start > 0 else ''}{snippet}{'...' if end < len(content) else ''}"
+
+
+@router.get("/conversations/search")
+async def search_conversations(
+    q: str = Query(..., min_length=1, max_length=200),
+    current_user: AuthUser = Depends(get_user),
+    db: Client = Depends(get_db),
+) -> list[dict]:
+    """Search the current user's chat titles and message text by keyword."""
+    term = normalize_search_term(q)
+    if not term:
+        return []
+
+    conversations = (
         db.table("conversations")
-        .select("id,title,scope,created_at")
+        .select(CONVERSATION_FIELDS)
         .eq("user_id", current_user.user_id)
         .order("created_at", desc=True)
+        .limit(SEARCH_CONVERSATION_LIMIT)
         .execute()
-    )
-    return result.data or []
+    ).data or []
+    if not conversations:
+        return []
+
+    by_id = {conversation["id"]: conversation for conversation in conversations}
+    snippets: dict[str, str] = {}
+    messages = (
+        db.table("messages")
+        .select("conversation_id,content")
+        .in_("conversation_id", list(by_id))
+        .ilike("content", f"%{term}%")
+        .order("created_at", desc=True)
+        .limit(SEARCH_RESULT_LIMIT * 4)
+        .execute()
+    ).data or []
+    for message in messages:
+        conversation_id = message.get("conversation_id")
+        if conversation_id in by_id and conversation_id not in snippets:
+            snippets[conversation_id] = build_snippet(message.get("content") or "", term)
+
+    lowered = term.lower()
+    results = []
+    for conversation in conversations:
+        title_match = lowered in (conversation.get("title") or "").lower()
+        if title_match or conversation["id"] in snippets:
+            results.append({**conversation, "snippet": snippets.get(conversation["id"])})
+        if len(results) >= SEARCH_RESULT_LIMIT:
+            break
+    return results
 
 
 @router.post("/conversations", status_code=status.HTTP_201_CREATED)
@@ -46,15 +118,14 @@ async def create_conversation(
     current_user: AuthUser = Depends(get_user),
     db: Client = Depends(get_db),
 ) -> dict:
-    result = (
-        db.table("conversations")
-        .insert({
-            "user_id": current_user.user_id,
-            "title": request.title,
-            "scope": "all_projects",
-        })
-        .execute()
-    )
+    row = {"user_id": current_user.user_id, "title": request.title, "scope": "all_projects"}
+    if request.project_id is not None:
+        project = db.table("projects").select("id").eq("id", str(request.project_id)).limit(1).execute()
+        if not project.data:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+        row.update({"project_id": str(request.project_id), "scope": "single_project"})
+
+    result = db.table("conversations").insert(row).execute()
     if not result.data:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -64,19 +135,36 @@ async def create_conversation(
 
 
 class ConversationUpdate(BaseModel):
-    title: str = Field(..., min_length=1, max_length=500)
+    model_config = ConfigDict(extra="forbid")
+
+    title: Optional[str] = Field(None, min_length=1, max_length=500)
+    archived: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def require_change(self) -> "ConversationUpdate":
+        if self.title is not None and not self.title.strip():
+            raise ValueError("Title cannot be blank")
+        if self.title is None and self.archived is None:
+            raise ValueError("Provide a title or archived flag")
+        return self
 
 
 @router.patch("/conversations/{conversation_id}")
-async def rename_conversation(
+async def update_conversation(
     conversation_id: UUID,
     request: ConversationUpdate,
     current_user: AuthUser = Depends(get_user),
     db: Client = Depends(get_db),
 ) -> dict:
+    changes: dict = {}
+    if request.title is not None:
+        changes["title"] = request.title.strip()
+    if request.archived is not None:
+        changes["archived_at"] = datetime.now(timezone.utc).isoformat() if request.archived else None
+
     result = (
         db.table("conversations")
-        .update({"title": request.title.strip()})
+        .update(changes)
         .eq("id", str(conversation_id))
         .eq("user_id", current_user.user_id)
         .execute()
