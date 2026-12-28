@@ -1,6 +1,6 @@
-"""Best-effort prompt-injection and suspicious-URL detection."""
+"""Best-effort prompt-injection, suspicious-URL, and extraction-integrity checks."""
 
-import codecs
+from dataclasses import dataclass
 import io
 import ipaddress
 import re
@@ -8,6 +8,8 @@ import unicodedata
 import zipfile
 from typing import Iterable
 from urllib.parse import urlsplit
+
+from app.ingestion.parser import DocumentParseError, parse_document
 
 
 MAX_SCAN_TEXT_CHARS = 500_000
@@ -30,6 +32,16 @@ SHORTENER_HOSTS = {
     "ow.ly",
     "is.gd",
 }
+
+
+@dataclass(frozen=True)
+class ExtractedTrustText:
+    """Bounded text view produced for trust scanning along with extraction flags."""
+
+    text: str
+    parse_failed: bool = False
+    truncated: bool = False
+    error: str | None = None
 
 
 def normalize_text(text: str) -> str:
@@ -76,14 +88,35 @@ def suspicious_url(url: str) -> str | None:
 def scan_trust(
     body_text: str,
     metadata_texts: Iterable[str] = (),
+    *,
+    parse_failed: bool = False,
+    truncated: bool = False,
+    parse_error: str | None = None,
 ) -> list[tuple[str, str, str, str]]:
-    """Scan text and metadata and return validation-check records."""
+    """Scan text, metadata, and extraction flags and return validation-check records."""
     texts = [
         normalize_text(body_text),
         *(normalize_text(text) for text in metadata_texts if text),
     ]
     combined = "\n".join(texts)
     checks: list[tuple[str, str, str, str]] = []
+
+    if parse_failed:
+        reason = parse_error or "document could not be parsed"
+        checks.append((
+            "extraction_integrity",
+            "review_required",
+            "high",
+            f"Document parsing failed during trust scan: {reason[:200]}",
+        ))
+
+    if truncated:
+        checks.append((
+            "extraction_truncation",
+            "review_required",
+            "high",
+            "Extracted text exceeded the trust scan limit and was truncated before scanning completed",
+        ))
 
     if INJECTION_RE.search(combined):
         checks.append((
@@ -124,123 +157,113 @@ def scan_trust(
     return checks
 
 
-def _decode_text_bytes(file_content: bytes) -> str:
-    if file_content.startswith(codecs.BOM_UTF32_LE) or file_content.startswith(codecs.BOM_UTF32_BE):
-        encoding = "utf-32"
-    elif file_content.startswith(codecs.BOM_UTF16_LE) or file_content.startswith(codecs.BOM_UTF16_BE):
-        encoding = "utf-16"
+def _extract_pdf_supplemental_text(file_content: bytes) -> str:
+    """Extract PDF link URIs not included in structured content blocks."""
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        import fitz
+
+    document = None
+    try:
+        document = fitz.open(stream=file_content, filetype="pdf")
+        uris: list[str] = []
+        for page in document:
+            for link in page.get_links():
+                uri = link.get("uri")
+                if uri:
+                    uris.append(str(uri))
+        return "\n".join(uris)
+    finally:
+        if document is not None:
+            document.close()
+
+
+def _extract_docx_supplemental_text(file_content: bytes) -> str:
+    """Extract DOCX headers, footers, and comments not included in body blocks."""
+    from docx import Document
+
+    document = Document(io.BytesIO(file_content))
+    parts: list[str] = []
+    for section in document.sections:
+        parts.extend(p.text for p in section.header.paragraphs if p.text)
+        parts.extend(p.text for p in section.footer.paragraphs if p.text)
+
+    with zipfile.ZipFile(io.BytesIO(file_content)) as archive:
+        for name in archive.namelist():
+            if name.lower().endswith("comments.xml"):
+                raw_xml = archive.read(name).decode("utf-8", errors="ignore")
+                stripped = re.sub(r"<[^>]+>", " ", raw_xml)
+                if stripped.strip():
+                    parts.append(stripped)
+    return "\n".join(parts)
+
+
+def extract_document_text_for_trust(
+    extension: str,
+    file_content: bytes,
+    max_chars: int = MAX_SCAN_TEXT_CHARS,
+) -> ExtractedTrustText:
+    """Extract a bounded text view (including metadata and hidden surfaces) for trust scanning.
+
+    Uses the unified ``parse_document`` parsers for body text and metadata, then
+    augments with PDF link URIs and DOCX headers/footers/comments. Flags
+    ``parse_failed=True`` if parsing raises and ``truncated=True`` if the
+    extracted text exceeds ``max_chars``.
+    """
+    raw = extension.strip()
+    basename = raw.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    if basename.startswith(".") and basename.count(".") == 1:
+        ext = basename.lower()
+    elif "." in basename and not basename.endswith("."):
+        ext = f".{basename.rsplit('.', 1)[-1].lower()}"
+    elif basename:
+        ext = f".{basename.lower()}"
     else:
-        encoding = "utf-8-sig"
-    return file_content.decode(encoding)[:MAX_SCAN_TEXT_CHARS]
+        ext = ""
+
+    parts: list[str] = []
+    parse_failed = False
+    parse_error: str | None = None
+
+    try:
+        parsed = parse_document(ext, file_content)
+        for value in parsed.metadata.values():
+            if isinstance(value, (str, int, float, bool)) and str(value).strip():
+                parts.append(str(value))
+        if parsed.extracted_text:
+            parts.append(parsed.extracted_text)
+    except (DocumentParseError, Exception) as exc:
+        parse_failed = True
+        parse_error = str(exc)
+
+    if not parse_failed:
+        try:
+            if ext == ".pdf":
+                supplemental = _extract_pdf_supplemental_text(file_content)
+                if supplemental:
+                    parts.append(supplemental)
+            elif ext == ".docx":
+                supplemental = _extract_docx_supplemental_text(file_content)
+                if supplemental:
+                    parts.append(supplemental)
+        except Exception as exc:
+            parse_failed = True
+            parse_error = str(exc)
+
+    combined = "\n".join(part for part in parts if part)
+    truncated = len(combined) > max_chars
+    if truncated:
+        combined = combined[:max_chars]
+
+    return ExtractedTrustText(
+        text=combined,
+        parse_failed=parse_failed,
+        truncated=truncated,
+        error=parse_error,
+    )
 
 
 def extract_document_text(extension: str, file_content: bytes) -> str:
     """Extract a bounded text view (including metadata) for trust scanning."""
-    if extension == ".pdf":
-        document = None
-        try:
-            import fitz
-
-            document = fitz.open(stream=file_content, filetype="pdf")
-            parts: list[str] = []
-            if document.metadata:
-                parts.extend(str(value) for value in document.metadata.values() if value)
-            for page in document:
-                parts.append(page.get_text("text"))
-                for link in page.get_links():
-                    uri = link.get("uri")
-                    if uri:
-                        parts.append(str(uri))
-            return "\n".join(parts)[:MAX_SCAN_TEXT_CHARS]
-        except Exception:
-            return ""
-        finally:
-            if document is not None:
-                document.close()
-
-    if extension == ".docx":
-        try:
-            from docx import Document
-
-            document = Document(io.BytesIO(file_content))
-            parts: list[str] = []
-            props = document.core_properties
-            for prop_value in (
-                props.title,
-                props.subject,
-                props.author,
-                props.keywords,
-                props.comments,
-            ):
-                if prop_value:
-                    parts.append(str(prop_value))
-
-            parts.extend(paragraph.text for paragraph in document.paragraphs if paragraph.text)
-            for table in document.tables:
-                for row in table.rows:
-                    parts.extend(cell.text for cell in row.cells if cell.text)
-            for section in document.sections:
-                parts.extend(p.text for p in section.header.paragraphs if p.text)
-                parts.extend(p.text for p in section.footer.paragraphs if p.text)
-
-            with zipfile.ZipFile(io.BytesIO(file_content)) as archive:
-                for name in archive.namelist():
-                    if name.lower().endswith("comments.xml"):
-                        raw_xml = archive.read(name).decode("utf-8", errors="ignore")
-                        stripped = re.sub(r"<[^>]+>", " ", raw_xml)
-                        if stripped.strip():
-                            parts.append(stripped)
-
-            return "\n".join(parts)[:MAX_SCAN_TEXT_CHARS]
-        except Exception:
-            return ""
-
-    if extension == ".xlsx":
-        workbook = None
-        try:
-            import openpyxl
-
-            workbook = openpyxl.load_workbook(
-                io.BytesIO(file_content),
-                read_only=True,
-                data_only=True,
-            )
-            parts = []
-            props = workbook.properties
-            for prop_value in (
-                props.title,
-                props.subject,
-                props.creator,
-                props.keywords,
-                props.description,
-            ):
-                if prop_value:
-                    parts.append(str(prop_value))
-
-            total_chars = sum(len(part) for part in parts)
-            for sheet_name in workbook.sheetnames:
-                parts.append(sheet_name)
-                total_chars += len(sheet_name)
-                sheet = workbook[sheet_name]
-                for row in sheet.iter_rows(values_only=True):
-                    for value in row:
-                        if value is not None:
-                            text = str(value)
-                            parts.append(text)
-                            total_chars += len(text) + 1
-                            if total_chars >= MAX_SCAN_TEXT_CHARS:
-                                return "\n".join(parts)[:MAX_SCAN_TEXT_CHARS]
-            return "\n".join(parts)[:MAX_SCAN_TEXT_CHARS]
-        except Exception:
-            return ""
-        finally:
-            if workbook is not None:
-                workbook.close()
-
-    if extension in {".txt", ".md", ".csv"}:
-        try:
-            return _decode_text_bytes(file_content)
-        except UnicodeDecodeError:
-            return ""
-
-    return ""
+    return extract_document_text_for_trust(extension, file_content).text
