@@ -34,7 +34,7 @@ class APIClient {
     }
   }
 
-  async post<T>(url: string, data?: any, config = {}) {
+  async post<T>(url: string, data?: unknown, config = {}) {
     try {
       const response = await this.client.post<T>(url, data, config);
       return response.data;
@@ -43,7 +43,7 @@ class APIClient {
     }
   }
 
-  async patch<T>(url: string, data?: any, config = {}) {
+  async patch<T>(url: string, data?: unknown, config = {}) {
     try {
       const response = await this.client.patch<T>(url, data, config);
       return response.data;

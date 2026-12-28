@@ -74,22 +74,6 @@ export default function ChatPage() {
                     Search across all your projects
                   </p>
                 </button>
-                <button type="button" onClick={() => setSelectedProjectId('')} className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer text-left">
-                  <h3 className="font-semibold text-gray-900 dark:text-white mb-2">
-                    Compare Projects
-                  </h3>
-                  <p className="text-sm text-gray-600 dark:text-gray-400">
-                    Compare architectures and implementations
-                  </p>
-                </button>
-                <button type="button" onClick={() => setSelectedProjectId(projects[0]?.id || '')} className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer text-left">
-                  <h3 className="font-semibold text-gray-900 dark:text-white mb-2">
-                    Deep Technical
-                  </h3>
-                  <p className="text-sm text-gray-600 dark:text-gray-400">
-                    Architecture, integrations, and workflows
-                  </p>
-                </button>
               </div>
             </div>
           </div>

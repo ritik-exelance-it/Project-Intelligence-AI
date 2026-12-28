@@ -77,8 +77,8 @@ export function UploadDialog({ projectId, isOpen, onClose, onSuccess }: UploadDi
 
       onSuccess();
       onClose();
-    } catch (err: any) {
-      setError(err.message || 'Upload failed');
+    } catch (err: unknown) {
+      setError(err instanceof Error && err.message ? err.message : 'Upload failed');
     } finally {
       setUploading(false);
     }
