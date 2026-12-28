@@ -114,7 +114,7 @@ If processing fails:
 
 - OCR for scanned PDFs is optional and is not reliable unless implemented and tested.
 - Antivirus/ClamAV integration is optional.
-- Contradiction detection and project-relevance checks are not complete services.
+- Contradiction detection and project-relevance checks are conservative heuristic review signals, not certainty classifications.
 - Prompt-injection and URL checks are heuristic.
 - Windows parser isolation uses time/size controls; Linux/macOS may add memory isolation.
 

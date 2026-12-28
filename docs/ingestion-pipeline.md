@@ -26,6 +26,6 @@ Apply `supabase/migrations/20261228200000_phase3_ingestion_hardening.sql` before
 UPDATE public.profiles SET role = 'admin' WHERE email = 'you@example.com';
 ```
 
-## Not covered
+## Not covered / limitations
 
-OCR, antivirus scanning, contradiction and project-relevance checks. Screening is pattern-based: it flags content for review and cannot prove a document is safe. The memory limit applies on Linux/macOS only; on Windows the time and size limits still apply.
+OCR and antivirus scanning are not implemented. Contradiction and project-relevance checks are implemented as conservative heuristic review signals, not certainty classifications. Screening is pattern-based: it flags content for review and cannot prove a document is safe or factually correct. The memory limit applies on Linux/macOS only; on Windows the time and size limits still apply.

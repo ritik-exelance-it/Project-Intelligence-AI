@@ -11,7 +11,9 @@ import uuid
 
 from app.workers.ingestion_worker import (
     claim_next_job,
+    contradiction_check,
     process_claimed_job,
+    project_relevance_check,
     recover_stuck_jobs,
     run_once,
 )
@@ -167,6 +169,15 @@ class _FakeWorkerDB:
             "ingestion_jobs": [],
             "validation_reports": [],
             "validation_checks": [],
+            "projects": [
+                {
+                    "id": "project-1",
+                    "name": "Architecture",
+                    "description": "Architecture overview",
+                    "objectives": "Document systems and integrations",
+                    "tech_stack": {"backend": "FastAPI", "frontend": "Next.js"},
+                }
+            ],
         }
         self._bucket = _FakeStorageBucket(blobs or {})
         self.storage = SimpleNamespace(from_=lambda _name: self._bucket)
@@ -403,3 +414,39 @@ def test_recover_stuck_running_jobs_requeues_or_fails() -> None:
     assert by_id[requeue_id]["started_at"] is None
     assert by_id[fail_id]["status"] == "failed"
     assert by_id[fresh_id]["status"] == "running"
+
+
+def test_project_relevance_check_flags_low_overlap() -> None:
+    db = _FakeWorkerDB()
+
+    check = project_relevance_check(
+        db,
+        "project-1",
+        "A culinary recipe for pasta with tomatoes and cooking instructions.",
+    )
+
+    assert check is not None
+    assert check[0] == "project_relevance"
+    assert check[1] in {"warning", "review_required"}
+
+
+def test_contradiction_check_flags_negated_statement() -> None:
+    db = _FakeWorkerDB()
+    db.tables["document_versions"].append(
+        {
+            "id": "other-version",
+            "project_id": "project-1",
+            "extracted_text": "The service is enabled.",
+        }
+    )
+
+    check = contradiction_check(
+        db,
+        "project-1",
+        "current-version",
+        "The service is not enabled.",
+    )
+
+    assert check is not None
+    assert check[0] == "contradiction"
+    assert check[1] == "warning"

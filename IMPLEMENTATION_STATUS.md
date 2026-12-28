@@ -85,6 +85,8 @@ Users can create projects and upload all supported file types.
 - [x] Text, table, heading and metadata extraction
 - [x] Duplicate, quality and extraction-anomaly checks
 - [x] Prompt-injection, suspicious-link and hidden-content screening
+- [x] Conservative project-relevance screening
+- [x] Conservative cross-document contradiction screening
 - [x] Validation report/check persistence
 - [x] Admin review and approve/reject workflow
 - [x] Failed-job retry and stale-job recovery
@@ -94,14 +96,13 @@ Users can create projects and upload all supported file types.
 
 ### MVP caveats / remaining work
 - [ ] Live end-to-end check with the configured Supabase project and running worker
-- [ ] Contradiction detection across documents
-- [ ] Project-relevance check against the selected project
 - [ ] Optional ClamAV integration
 - [ ] OCR fallback (explicitly optional in the MVP scope)
 - [ ] Windows parser memory isolation; Windows currently uses time/size limits (Linux/macOS memory isolation)
 
 ### Verification
 - Targeted Phase 3 suite: **78 passed** with local/test Supabase guard configuration.
+- Updated targeted Phase 3 suite: **80 passed** after adding project-relevance and contradiction checks.
 - Live completion requires applying migrations, starting the worker, uploading each supported format, reviewing the report and approving/rejecting a document.
 
 ### Completion Criteria

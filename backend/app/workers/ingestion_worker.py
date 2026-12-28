@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 import signal
 import threading
+import re
 from typing import Any, Callable, Sequence
 
 from app.core.config import settings
@@ -108,6 +109,168 @@ def _with_duplicate_check(
     return replace(result, checks=checks, overall_status=overall, risk_level=risk)
 
 
+_STOP_WORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is",
+    "it", "of", "on", "or", "the", "to", "with", "this", "that",
+}
+
+
+def _text_terms(value: Any) -> set[str]:
+    if isinstance(value, dict):
+        value = " ".join(str(part) for part in value.values())
+    if isinstance(value, list):
+        value = " ".join(str(part) for part in value)
+    if not isinstance(value, str):
+        return set()
+    return {
+        term
+        for term in re.findall(r"[A-Za-z0-9][-A-Za-z0-9_]{2,}", value.lower())
+        if term not in _STOP_WORDS
+    }
+
+
+def project_relevance_check(
+    db: Any, project_id: str | None, document_text: str
+) -> tuple[str, str, str] | None:
+    """Conservative project relevance signal based on shared descriptive terms."""
+    if not project_id or len(document_text.strip()) < 50:
+        return None
+    projects = (
+        db.table("projects")
+        .select("name,description,objectives,tech_stack")
+        .eq("id", project_id)
+        .limit(1)
+        .execute()
+    ).data or []
+    if not projects:
+        return None
+    project = projects[0]
+    project_terms = set()
+    for field in ("name", "description", "objectives", "tech_stack"):
+        project_terms |= _text_terms(project.get(field))
+    document_terms = _text_terms(document_text)
+    if len(project_terms) < 3:
+        return None
+
+    matched = project_terms & document_terms
+    ratio = len(matched) / len(project_terms)
+    if ratio == 0:
+        return (
+            "project_relevance",
+            "review_required",
+            "high",
+            "No meaningful overlap was found between the document and project metadata",
+        )
+    if ratio < 0.08:
+        return (
+            "project_relevance",
+            "warning",
+            "medium",
+            f"Low overlap ({ratio:.0%}) with project metadata; human relevance review is recommended",
+        )
+    return (
+        "project_relevance",
+        "passed",
+        "info",
+        f"Document shares terms with project metadata ({ratio:.0%} overlap)",
+    )
+
+
+_CLAIM_RE = re.compile(
+    r"(?P<subject>.{0,80}?)(?:\bis\b|\bare\b|\bequals?\b|=)\s*"
+    r"(?P<value>-?\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+
+
+def _sentences(text: str) -> list[str]:
+    return [part.strip() for part in re.split(r"[.!?\n]", text) if len(part.strip()) >= 8]
+
+
+def contradiction_check(db: Any, project_id: str | None, version_id: str, text: str) -> tuple[str, str, str, str] | None:
+    """Best-effort review signal for direct negation or conflicting numeric claims."""
+    if not project_id or len(text.strip()) < 20:
+        return None
+    versions = (
+        db.table("document_versions")
+        .select("id,extracted_text")
+        .eq("project_id", project_id)
+        .neq("id", version_id)
+        .limit(100)
+        .execute()
+    ).data or []
+
+    for sentence in _sentences(text):
+        normalized = re.sub(r"[^a-z0-9]+", " ", sentence.lower()).strip()
+        words = set(normalized.split())
+        without_negation = words - {"not", "never", "no"}
+        claim = _CLAIM_RE.search(sentence)
+        for other in versions:
+            other_text = other.get("extracted_text") or ""
+            for other_sentence in _sentences(other_text):
+                other_normalized = re.sub(r"[^a-z0-9]+", " ", other_sentence.lower()).strip()
+                other_words = set(other_normalized.split())
+                other_without_negation = other_words - {"not", "never", "no"}
+                if (("not" in words or "never" in words) !=
+                        ("not" in other_words or "never" in other_words)):
+                    union = without_negation | other_without_negation
+                    overlap = len(without_negation & other_without_negation) / max(len(union), 1)
+                    if len(union) >= 3 and overlap >= 0.8:
+                        return (
+                            "contradiction",
+                            "warning",
+                            "medium",
+                            "Potential contradiction: one statement is negated by another document",
+                        )
+
+                if claim:
+                    other_claim = _CLAIM_RE.search(other_sentence)
+                    if not other_claim:
+                        continue
+                    subject = re.sub(r"[^a-z0-9]+", " ", claim.group("subject").lower()).strip()
+                    other_subject = re.sub(
+                        r"[^a-z0-9]+", " ", other_claim.group("subject").lower()
+                    ).strip()
+                    subject_terms = set(subject.split())
+                    other_subject_terms = set(other_subject.split())
+                    union = subject_terms | other_subject_terms
+                    overlap = len(subject_terms & other_subject_terms) / max(len(union), 1)
+                    if subject_terms and other_subject_terms and overlap >= 0.6 and (
+                        claim.group("value") != other_claim.group("value")
+                    ):
+                        return (
+                            "contradiction",
+                            "warning",
+                            "medium",
+                            "Potential numeric contradiction between project documents",
+                        )
+    return (
+        "contradiction",
+        "passed",
+        "info",
+        "No likely direct contradiction was detected",
+    )
+
+
+def _with_context_checks(
+    db: Any,
+    project_id: str | None,
+    version_id: str,
+    result: InspectionResult,
+) -> InspectionResult:
+    checks = list(result.checks)
+    relevance = project_relevance_check(db, project_id, result.extracted_text)
+    if relevance:
+        checks.append(relevance)
+    contradiction = contradiction_check(db, project_id, version_id, result.extracted_text)
+    if contradiction:
+        checks.append(contradiction)
+    if len(checks) == len(result.checks):
+        return result
+    overall, risk = summarise(checks)
+    return replace(result, checks=checks, overall_status=overall, risk_level=risk)
+
+
 def process_claimed_job(
     db: Any,
     job: dict[str, Any],
@@ -162,6 +325,9 @@ def process_claimed_job(
             (documents[0].get("title") or "", documents[0].get("description") or ""),
         )
         result = _with_duplicate_check(db, version.get("project_id"), version_id, result)
+        result = _with_context_checks(
+            db, version.get("project_id"), version_id, result
+        )
 
         final_status = db.rpc(
             "complete_ingestion_job",

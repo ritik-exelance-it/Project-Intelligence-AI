@@ -21,7 +21,7 @@ Phase 3 is implemented in the repository, but **live, end-to-end completion is n
 
 - OCR is an optional fallback in the MVP scope and is not implemented.
 - Antivirus/ClamAV integration is optional and is not implemented.
-- Contradiction and project-relevance checks are suggested MVP checks but are not implemented as complete cross-document/project services.
+- Project-relevance and contradiction checks are implemented as conservative heuristic review signals, not certainty classifications.
 - Screening is heuristic and may produce false positives/negatives; human review remains mandatory.
 - The parser process isolation implementation provides memory isolation on Linux/macOS; Windows still uses timeout/size controls.
 
@@ -34,7 +34,7 @@ Phase 3 is implemented in the repository, but **live, end-to-end completion is n
 5. Verify `uploaded -> validating -> pending_review/review_required/failed`.
 6. Verify preview, validation report, retry and admin approve/reject actions.
 7. Record one approved and one rejected/retry example.
-8. Decide whether contradiction and project-relevance checks are required for "Phase 3 complete"; if so, implement and test them or explicitly defer them.
+8. Exercise contradiction and project-relevance checks against live project documents and tune false-positive thresholds.
 
 ## Verification run
 
@@ -47,4 +47,4 @@ $env:SUPABASE_ANON_KEY='test-anon-key'
 python -m pytest tests/test_parsers.py tests/test_trust_checker.py tests/test_ingestion_worker.py tests/test_reviews.py tests/test_ingestion_hardening.py -q
 ```
 
-Result: **78 passed**.
+Result: **80 passed**.
