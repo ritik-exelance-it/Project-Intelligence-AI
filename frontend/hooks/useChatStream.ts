@@ -118,6 +118,7 @@ function withSavedVersion(message: ChatMessage): ChatMessage {
 export function useChatStream({ onConversationCreated }: UseChatStreamOptions = {}) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const nextIdRef = useRef(1);
   const abortControllerRef = useRef<AbortController | null>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
@@ -153,6 +154,7 @@ export function useChatStream({ onConversationCreated }: UseChatStreamOptions = 
     (conversationId: string, stored: StoredChatMessage[]) => {
       abortActiveStream();
       conversationIdRef.current = conversationId;
+      setActiveConversationId(conversationId);
       nextIdRef.current = 1;
       const mapped: ChatMessage[] = stored
         .filter((item): item is StoredChatMessage & { role: 'user' | 'assistant' } =>
@@ -180,6 +182,7 @@ export function useChatStream({ onConversationCreated }: UseChatStreamOptions = 
   const clearChat = useCallback(() => {
     abortActiveStream();
     conversationIdRef.current = null;
+    setActiveConversationId(null);
     nextIdRef.current = 1;
     setMessages([]);
   }, [abortActiveStream]);
@@ -242,6 +245,7 @@ export function useChatStream({ onConversationCreated }: UseChatStreamOptions = 
           if (!created?.id) throw new Error('Failed to create conversation');
           activeConversationId = created.id;
           conversationIdRef.current = created.id;
+          setActiveConversationId(created.id);
           onConversationCreatedRef.current?.(created);
         }
 
@@ -429,6 +433,7 @@ export function useChatStream({ onConversationCreated }: UseChatStreamOptions = 
     messages,
     setMessages,
     isStreaming,
+    activeConversationId,
     getConversationId,
     loadMessages,
     clearChat,

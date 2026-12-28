@@ -41,18 +41,19 @@ export function ChatView({
   );
 
   const chat = useChatStream({ onConversationCreated: handleConversationCreated });
-  const { messages, setMessages, isStreaming, getConversationId, loadMessages, clearChat } = chat;
+  const { messages, setMessages, isStreaming, activeConversationId, getConversationId, loadMessages, clearChat } = chat;
   const { selectedProjectId } = useWorkspace();
   const { projects } = useProjects();
   const [atBottom, setAtBottom] = useState(true);
-  const [loadingConversation, setLoadingConversation] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [composerKey, setComposerKey] = useState(0);
+  const [loadErrorState, setLoadErrorState] = useState<{ conversationId: string; message: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const scopeLabel = projects.find((project) => project.id === selectedProjectId)?.name ?? 'All projects';
   const options = { projectId: selectedProjectId || undefined };
   const lastAssistantId = [...messages].reverse().find((message) => message.role === 'assistant')?.id;
+  const loadError =
+    conversationId && loadErrorState?.conversationId === conversationId ? loadErrorState.message : null;
+  const loadingConversation = Boolean(conversationId) && activeConversationId !== conversationId && !loadError;
 
   useEffect(() => {
     if (initialMessages) setMessages(initialMessages);
@@ -60,28 +61,16 @@ export function ChatView({
 
   useEffect(() => {
     if (!conversationId) {
-      if (getConversationId() !== null || loadError || loadingConversation) {
-        clearChat();
-        setLoadError(null);
-        setLoadingConversation(false);
-        setComposerKey((key) => key + 1);
-      }
+      if (getConversationId() !== null) clearChat();
       return;
     }
 
-    if (conversationId === getConversationId()) {
-      setLoadError(null);
-      setLoadingConversation(false);
-      return;
-    }
+    if (conversationId === getConversationId()) return;
 
     const controller = new AbortController();
     let cancelled = false;
 
     clearChat();
-    setLoadError(null);
-    setLoadingConversation(true);
-    setComposerKey((key) => key + 1);
 
     const load = async () => {
       try {
@@ -99,12 +88,14 @@ export function ChatView({
         );
         if (cancelled) return;
         loadMessages(conversationId, data ?? []);
+        setLoadErrorState(null);
         setAtBottom(true);
       } catch (error) {
         if (cancelled || controller.signal.aborted) return;
-        setLoadError(error instanceof Error ? error.message : 'Could not load this conversation.');
-      } finally {
-        if (!cancelled) setLoadingConversation(false);
+        setLoadErrorState({
+          conversationId,
+          message: error instanceof Error ? error.message : 'Could not load this conversation.',
+        });
       }
     };
 
@@ -114,8 +105,6 @@ export function ChatView({
       cancelled = true;
       controller.abort();
     };
-    // loadError is intentionally omitted so clearing an error does not re-trigger loading.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId, getConversationId, loadMessages, clearChat]);
 
   useEffect(() => {
@@ -128,7 +117,7 @@ export function ChatView({
   };
 
   const handleSend = (content: string) => {
-    setLoadError(null);
+    setLoadErrorState(null);
     setAtBottom(true);
     void chat.sendMessage(content, options);
   };
@@ -197,7 +186,6 @@ export function ChatView({
       )}
 
       <ChatComposer
-        key={composerKey}
         isStreaming={isStreaming}
         scopeLabel={scopeLabel}
         onSubmit={handleSend}
