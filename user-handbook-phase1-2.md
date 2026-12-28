@@ -1,14 +1,15 @@
-# Project Intelligence AI User Handbook
+# Project Intelligence AI User Handbook - Phases 1-3
 
 ## Audience
 
-This handbook explains how to use the features completed in Agile Phases 1
-and 2. Phase 1 provides secure sign-in and the protected application shell.
-Phase 2 provides projects and document uploads.
+This handbook explains the features completed or implemented in Agile Phases 1,
+2 and 3. Phase 1 provides secure sign-in and the protected application shell;
+Phase 2 provides projects and document uploads; Phase 3 provides document
+processing, validation, review and approval before indexing.
 
-This handbook describes the current product. Document text extraction,
-validation reports, approval, indexing, semantic search, and chat answers are
-not yet available.
+This is a Phase 1-3 handbook. Indexing, semantic search and chat answers are
+Phase 4 and later capabilities. A combined updated handbook is available at
+[user-handbook-phase1-2-3.md](./user-handbook-phase1-2-3.md).
 
 ## Project terms
 
@@ -239,6 +240,8 @@ I have completed Phase 1 and Phase 2 as the first two product increments:
 |---|---|---|
 | Phase 1 | Authentication and infrastructure | Invited active users can sign in and access protected pages. |
 | Phase 2 | Projects and document intake | Active users can view shared projects/documents and upload validated versions. |
+| Phase 3 | Processing, validation and review | Supported documents can be parsed, screened, inspected and submitted for human approval (live deployment check required). |
 
-The next product increment should begin with Phase 3: document extraction,
-validation, approval, and processing status.
+The combined Phase 1-3 guide is
+[user-handbook-phase1-2-3.md](./user-handbook-phase1-2-3.md). The next product
+increment is Phase 4: chunking, embeddings and vector search.

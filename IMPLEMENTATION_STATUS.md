@@ -78,45 +78,34 @@ Users can create projects and upload all supported file types.
 
 ---
 
-## Phase 3: Document Processing and Validation (NOT STARTED)
+## Phase 3: Document Processing and Validation (IMPLEMENTED; LIVE COMPLETION CHECK REQUIRED)
 
-### TODO
-- [ ] File parsers for each format
-  - [ ] PDF parser (PyMuPDF)
-  - [ ] DOCX parser (python-docx)
-  - [ ] Text/Markdown parser
-  - [ ] Excel parser (openpyxl/pandas)
-  - [ ] CSV parser (pandas)
-- [ ] Content extraction
-  - [ ] Text extraction
-  - [ ] Table extraction
-  - [ ] Heading extraction
-  - [ ] Metadata extraction
-- [ ] Validation framework
-  - [ ] File integrity checks
-  - [ ] Duplicate detection
-  - [ ] Quality checks
-  - [ ] Security checks
-  - [ ] Prompt injection detection
-- [ ] Validation reporting
-  - [ ] Report generation
-  - [ ] Check results storage
-- [ ] Approval workflow
-  - [ ] Review UI
-  - [ ] Approval/rejection endpoints
-  - [ ] Status transitions
-- [ ] Background worker
-  - [ ] Celery setup
-  - [ ] Job queue
-  - [ ] Retry logic
-  - [ ] Error handling
-- [ ] Testing
-  - [ ] Parser tests for each format
-  - [ ] Validation tests
-  - [ ] Worker tests
+### Implemented
+- [x] PDF, DOCX, TXT, Markdown, XLSX, XLS and CSV parsers
+- [x] Text, table, heading and metadata extraction
+- [x] Duplicate, quality and extraction-anomaly checks
+- [x] Prompt-injection, suspicious-link and hidden-content screening
+- [x] Validation report/check persistence
+- [x] Admin review and approve/reject workflow
+- [x] Failed-job retry and stale-job recovery
+- [x] Polling Python ingestion worker
+- [x] Document details UI for preview, validation and review actions
+- [x] Phase 3 backend unit tests
+
+### MVP caveats / remaining work
+- [ ] Live end-to-end check with the configured Supabase project and running worker
+- [ ] Contradiction detection across documents
+- [ ] Project-relevance check against the selected project
+- [ ] Optional ClamAV integration
+- [ ] OCR fallback (explicitly optional in the MVP scope)
+- [ ] Windows parser memory isolation; Windows currently uses time/size limits (Linux/macOS memory isolation)
+
+### Verification
+- Targeted Phase 3 suite: **78 passed** with local/test Supabase guard configuration.
+- Live completion requires applying migrations, starting the worker, uploading each supported format, reviewing the report and approving/rejecting a document.
 
 ### Completion Criteria
-A document can be uploaded, inspected, validated and approved before indexing.
+A document can be uploaded, inspected, validated and approved before indexing. The code and test coverage are in place, but this criterion must still be confirmed against the live configured environment.
 
 ---
 
