@@ -1,11 +1,11 @@
 # Project Intelligence AI
 
 Project Intelligence AI is a Next.js and FastAPI knowledge platform for
-authenticated teams. Phase 1 provides Supabase authentication and protected
-routes. Phase 2 provides shared project management and private document
-upload/version workflows.
+authenticated teams. Phases 1-3 provide Supabase authentication and protected
+routes, shared project management, document upload/version workflows,
+background ingestion, trust validation, human review and approval/rejection.
 
-For users, read the [Phase 1–2 User Handbook](docs/user-handbook-phase1-2.md).
+For users, read the [Phase 1-3 User Handbook](user-handbook-phase1-2-3.md).
 For security evidence, read the
 [Phase 1–2 Security Audit](docs/security/phase1-2-audit-report.md).
 
@@ -39,8 +39,22 @@ For security evidence, read the
 - Server-managed document versions
 - Private file metadata and storage paths
 
-Document extraction, validation workflows, approvals, embeddings, semantic
-search, citations, and RAG chat are later phases.
+### Phase 3
+
+- Background PDF, DOCX, TXT, Markdown, XLSX, XLS and CSV parsing
+- Headings, paragraphs, tables, metadata and extracted-text preview
+- File integrity, archive safety, duplicate, quality and extraction checks
+- Prompt-injection, hidden-content and suspicious-link screening
+- Validation reports and individual findings
+- Worker job claiming, retries and stale-job recovery
+- Admin approve/reject workflow
+- Approval before indexing; rejected/current-version state enforcement
+- Normal users cannot approve or reject
+- Browser-tested review/details screen and mobile navigation/dialogs
+
+Document chunking, embeddings, semantic search, citations and RAG chat are later
+phases. Phase 3 indexing is intentionally not performed; approved documents
+remain `approved_pending_index` until Phase 4/5 indexing is implemented.
 
 ## Project Structure
 
@@ -49,6 +63,8 @@ project-intelligence-ai/
 ├── frontend/          # Next.js application
 ├── backend/           # FastAPI application
 ├── supabase/          # Database migrations and config
+├── phase3_test/       # Real API Phase 3 test runner
+├── e2e/               # Playwright browser tests and Phase 3 wrapper
 ├── docs/              # Documentation
 └── docker-compose.yml # Local development setup
 ```
@@ -81,10 +97,23 @@ See [Setup](docs/setup.md) and [Quick Start](QUICKSTART.md).
 
 - [x] Phase 1: Infrastructure and Authentication
 - [x] Phase 2: Project and Document Management
-- [ ] Phase 3: Document Processing and Validation
+- [x] Phase 3: Document Processing and Validation
 - [ ] Phase 4: Knowledge Base and Vector Search
 - [ ] Phase  5: RAG Chat and Conversation History
 - [ ] Phase 6: Advanced MVP Features
+
+## Verification
+
+- Backend pytest: `213 passed, 2 skipped`
+- Frontend lint: passed
+- Frontend TypeScript check: passed
+- Frontend production build: passed
+- Real API Phase 3 script: all API checks passed, including worker stop/restart
+- Playwright Chromium: 7 browser tests passed
+- Browser console/network diagnostics were recorded for every test
+
+See [Phase 3 Verification](docs/phase3-verification.md) for the test evidence
+and what it means for users.
 
 ## License
 

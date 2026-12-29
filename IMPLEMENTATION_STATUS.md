@@ -78,7 +78,7 @@ Users can create projects and upload all supported file types.
 
 ---
 
-## Phase 3: Document Processing and Validation (IMPLEMENTED; LIVE COMPLETION CHECK REQUIRED)
+## Phase 3: Document Processing and Validation ✅ LIVE VERIFIED
 
 ### Implemented
 - [x] PDF, DOCX, TXT, Markdown, XLSX, XLS and CSV parsers
@@ -95,18 +95,22 @@ Users can create projects and upload all supported file types.
 - [x] Phase 3 backend unit tests
 
 ### MVP caveats / remaining work
-- [ ] Live end-to-end check with the configured Supabase project and running worker
 - [ ] Optional ClamAV integration
 - [ ] OCR fallback (explicitly optional in the MVP scope)
 - [ ] Windows parser memory isolation; Windows currently uses time/size limits (Linux/macOS memory isolation)
 
 ### Verification
-- Targeted Phase 3 suite: **78 passed** with local/test Supabase guard configuration.
-- Updated targeted Phase 3 suite: **80 passed** after adding project-relevance and contradiction checks.
-- Live completion requires applying migrations, starting the worker, uploading each supported format, reviewing the report and approving/rejecting a document.
+- Full backend suite: **213 passed, 2 skipped**
+- Targeted Phase 3 suite: **80 passed**
+- Real API Phase 3 script: **all API checks passed**, including worker stop/restart
+- Playwright Chromium: **7 browser tests passed**
+- Browser console/network diagnostics recorded for every test
+- Live test project: confirmed test Supabase project
 
 ### Completion Criteria
-A document can be uploaded, inspected, validated and approved before indexing. The code and test coverage are in place, but this criterion must still be confirmed against the live configured environment.
+A user can upload, inspect, validate and submit a current document version for
+human approval. Admins can approve/reject; normal users cannot. Approved
+documents remain `approved_pending_index`; indexing belongs to later phases.
 
 ---
 
@@ -213,6 +217,6 @@ All agreed core and advanced features work end-to-end.
 ---
 
 ## Current Focus
-✨ **Phase 1 is complete! Ready for testing and Phase 2 implementation.**
+✨ **Phases 1-3 are live-verified. Phase 4 chunking/retrieval is next.**
 
 

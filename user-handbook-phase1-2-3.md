@@ -130,6 +130,11 @@ Before relying on Phase 3:
 6. Approve and reject a test document.
 7. Confirm retry behavior for a failed job.
 
+The current test project has completed this live flow at API and browser level:
+supported-format uploads, validation findings, refusal rules, admin/user roles,
+approval/rejection, old-version conflicts, worker stop/restart, preview,
+validation report, login/logout, project/document UI and phone-width usability.
+
 ## What is not yet available
 
 - Document chunking and embedding

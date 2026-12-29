@@ -106,6 +106,12 @@ npm-audit.json
 test-results/
 playwright-report/
 blob-report/
+/e2e/report/
+/e2e/results/
+/e2e/diagnostics/
+/e2e/screenshots/
+/e2e/e2e_input.txt
+/phase3_test/e2e_input.txt
 *.lcov
 *.prof
 *.profraw

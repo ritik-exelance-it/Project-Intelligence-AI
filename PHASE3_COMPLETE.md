@@ -2,7 +2,12 @@
 
 ## Overall assessment
 
-Phase 3 is implemented in the repository, but **live, end-to-end completion is not yet verified**. The targeted Phase 3 backend suite passed 78 tests. A live check still requires Supabase migrations/configuration, a running worker, supported-format uploads and a human review action.
+Phase 3 is implemented and has passed live API and browser verification against
+the confirmed test Supabase project. The real API script covered supported
+formats, validation flags, refusal rules, admin/user roles, approval/rejection,
+old-version conflicts, worker stop/restart, validation and preview. Playwright
+Chromium covered login, projects, documents, roles, chat, account switching and
+phone-width usability.
 
 ## MVP requirements coverage
 
@@ -25,16 +30,12 @@ Phase 3 is implemented in the repository, but **live, end-to-end completion is n
 - Screening is heuristic and may produce false positives/negatives; human review remains mandatory.
 - The parser process isolation implementation provides memory isolation on Linux/macOS; Windows still uses timeout/size controls.
 
-## Updates needed for defensible Phase 3 completion
+## Remaining scope
 
-1. Apply Phase 3 migrations to the actual Supabase project.
-2. Configure a private `documents` bucket and backend environment.
-3. Start `python -m app.workers.ingestion_worker`.
-4. Upload PDF, DOCX, TXT, Markdown, XLSX, XLS and CSV fixtures.
-5. Verify `uploaded -> validating -> pending_review/review_required/failed`.
-6. Verify preview, validation report, retry and admin approve/reject actions.
-7. Record one approved and one rejected/retry example.
-8. Exercise contradiction and project-relevance checks against live project documents and tune false-positive thresholds.
+1. Optional ClamAV integration.
+2. Optional OCR fallback.
+3. Tune heuristic project-relevance and contradiction thresholds with more live examples.
+4. Phase 4 chunking/indexing and Phase 5 RAG remain separate phases.
 
 ## Verification run
 
@@ -48,3 +49,23 @@ python -m pytest tests/test_parsers.py tests/test_trust_checker.py tests/test_in
 ```
 
 Result: **80 passed**.
+
+Full current backend suite:
+
+```text
+213 passed, 2 skipped
+```
+
+Real API Phase 3 script:
+
+```text
+All Phase 3 API checks passed, including worker stop/restart.
+```
+
+Playwright Chromium:
+
+```text
+7 browser tests passed.
+```
+
+See `docs/phase3-verification.md` for the full evidence and user-facing meaning.
