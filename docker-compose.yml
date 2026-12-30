@@ -56,6 +56,28 @@ services:
     restart: unless-stopped
     command: python -m app.workers.ingestion_worker
 
+  # Embedding worker: generates embeddings for approved documents
+  embedding-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: project-intelligence-embedding-worker
+    environment:
+      - ENVIRONMENT=development
+      - PYTHONUNBUFFERED=1
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
+      - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}
+      - OLLAMA_BASE_URL=http://ollama:11434
+    volumes:
+      - ./backend:/app
+    depends_on:
+      - ollama
+    networks:
+      - app-network
+    restart: unless-stopped
+    command: python -m app.workers.embedding_worker
+
   # Next.js Frontend
   frontend:
     build:

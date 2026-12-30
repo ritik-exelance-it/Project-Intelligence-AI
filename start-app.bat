@@ -23,6 +23,7 @@ echo Starting Project Intelligence AI...
 start "Project Intelligence Backend" cmd /k "cd /d ""%ROOT%backend"" && call venv\Scripts\activate.bat && python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000"
 
 start "Project Intelligence Ingestion Worker" cmd /k "cd /d ""%ROOT%backend"" && call venv\Scripts\activate.bat && python -m app.workers.ingestion_worker"
+start "Project Intelligence Embedding Worker" cmd /k "cd /d ""%ROOT%backend"" && call venv\Scripts\activate.bat && python -m app.workers.embedding_worker"
 
 start "Project Intelligence Frontend" cmd /k "cd /d ""%ROOT%frontend"" && npm run dev"
 
