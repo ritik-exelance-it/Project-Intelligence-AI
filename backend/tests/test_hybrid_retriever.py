@@ -90,6 +90,18 @@ def test_search_with_document_filter(mock_db, mock_embeddings):
     assert args[1]["p_document_ids"] == [str(doc_id)]
 
 
+def test_search_preserves_empty_filters(mock_db, mock_embeddings):
+    """Empty filter lists should remain empty instead of becoming NULL."""
+    mock_db.rpc.return_value.execute.return_value.data = []
+
+    retriever = HybridRetriever(mock_db, embeddings=mock_embeddings)
+    retriever.search("test", project_ids=[], document_ids=[])
+
+    args, _ = mock_db.rpc.call_args
+    assert args[1]["p_project_ids"] == []
+    assert args[1]["p_document_ids"] == []
+
+
 def test_search_returns_typed_results(mock_db, mock_embeddings):
     """Search should parse RPC response into SearchResult objects."""
     chunk_id = str(uuid4())

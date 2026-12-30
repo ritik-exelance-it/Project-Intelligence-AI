@@ -86,8 +86,16 @@ class HybridRetriever:
         query_embedding = self.embeddings.embed_batch([prefixed_query])[0]
         
         # Convert UUIDs to strings for RPC call
-        project_id_strs = [str(pid) for pid in project_ids] if project_ids else None
-        document_id_strs = [str(did) for did in document_ids] if document_ids else None
+        project_id_strs = (
+            [str(pid) for pid in project_ids]
+            if project_ids is not None
+            else None
+        )
+        document_id_strs = (
+            [str(did) for did in document_ids]
+            if document_ids is not None
+            else None
+        )
         
         # Call hybrid search RPC
         response = self.db.rpc(
