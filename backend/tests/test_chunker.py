@@ -6,7 +6,18 @@ import re
 
 import pytest
 
-from app.ingestion.chunker import Block, Chunk, chunk_blocks, default_token_counter
+from app.ingestion.chunker import (
+    DEFAULT_MAX_CHARS,
+    Block,
+    Chunk,
+    chunk_blocks,
+    default_token_counter,
+    embedding_text,
+)
+
+
+def _word_count(text: str) -> int:
+    return len(text.split())
 
 
 def _assert_contiguous_indices(chunks: list[Chunk]) -> None:
@@ -87,8 +98,7 @@ class TestHeadingHierarchy:
             target_tokens=80,
             max_tokens=120,
             overlap_tokens=15,
-            token_counter=default_token_counter,
-        )
+            token_counter=_word_count, max_chars=None)
         _assert_contiguous_indices(chunks)
         b_chunks = [c for c in chunks if c.heading_path == "Section B"]
         assert len(b_chunks) == 1
@@ -111,15 +121,14 @@ class TestTables:
             ],
             target_tokens=500,
             max_tokens=800,
-            overlap_tokens=60,
-        )
+            overlap_tokens=60, token_counter=_word_count, max_chars=None)
         _assert_contiguous_indices(chunks)
         assert len(chunks) > 1
 
         seen_rows: list[str] = []
         for idx, chunk in enumerate(chunks, start=1):
             assert chunk.heading_path == "Inventory"
-            assert default_token_counter(chunk.content) <= 800
+            assert _word_count(chunk.content) <= 800
             lines = chunk.content.splitlines()
             assert lines[0] == header
             assert lines[1] == separator
@@ -145,8 +154,7 @@ class TestTables:
             [Block(kind="table", text=table_md, page=2)],
             target_tokens=20,
             max_tokens=25,
-            overlap_tokens=5,
-        )
+            overlap_tokens=5, token_counter=_word_count, max_chars=None)
         _assert_contiguous_indices(chunks)
         assert len(chunks) >= 2
         combined = "\n".join(chunks_text for chunks_text in (c.content for c in chunks))
@@ -172,8 +180,7 @@ class TestTables:
                 Block(kind="table", text=part_p4, page=4),
             ],
             target_tokens=500,
-            max_tokens=800,
-        )
+            max_tokens=800, token_counter=_word_count, max_chars=None)
         _assert_contiguous_indices(chunks)
         assert len(chunks) == 1
         assert chunks[0].page_number == 2
@@ -200,8 +207,7 @@ class TestTables:
             blocks,
             target_tokens=35,
             max_tokens=50,
-            overlap_tokens=5,
-        )
+            overlap_tokens=5, token_counter=_word_count, max_chars=None)
         _assert_contiguous_indices(chunks)
         assert len(chunks) >= 2
         assert chunks[0].page_number == 1
@@ -218,10 +224,10 @@ class TestTables:
         # Each row is 8 tokens; 75 rows * 8 = 600 tokens (> target 500, < max 800).
         rows = [f"| key-{i:02d} | val alpha beta gamma |" for i in range(75)]
         table_md = "\n".join([header, separator, *rows])
-        total = default_token_counter(table_md)
+        total = _word_count(table_md)
         assert 500 < total <= 800
 
-        chunks = chunk_blocks([Block(kind="table", text=table_md, page=1)])
+        chunks = chunk_blocks([Block(kind="table", text=table_md, page=1)], token_counter=_word_count, max_chars=None)
         assert len(chunks) == 1
         assert chunks[0].content == table_md
         assert chunks[0].metadata.get("oversized") is not True
@@ -237,8 +243,7 @@ class TestTables:
             [Block(kind="table", text=table_md, page=5)],
             target_tokens=500,
             max_tokens=800,
-            overlap_tokens=60,
-        )
+            overlap_tokens=60, token_counter=_word_count, max_chars=None)
         _assert_contiguous_indices(chunks)
         oversized = [c for c in chunks if c.metadata.get("oversized") is True]
         assert len(oversized) == 1
@@ -290,14 +295,13 @@ class TestCodeBlocks:
             ],
             target_tokens=40,
             max_tokens=60,
-            overlap_tokens=10,
-        )
+            overlap_tokens=10, token_counter=_word_count, max_chars=None)
         _assert_contiguous_indices(chunks)
         assert len(chunks) > 1
 
         reconstructed_lines: list[str] = []
         for chunk in chunks:
-            assert default_token_counter(chunk.content) <= 60
+            assert _word_count(chunk.content) <= 60
             lines = chunk.content.splitlines()
             assert lines[0] == "```python"
             assert lines[-1] == "```"
@@ -312,8 +316,7 @@ class TestCodeBlocks:
             [Block(kind="code", text=fenced, page=1)],
             target_tokens=20,
             max_tokens=30,
-            overlap_tokens=5,
-        )
+            overlap_tokens=5, token_counter=_word_count, max_chars=None)
         assert len(chunks) == 1
         assert chunks[0].metadata["oversized"] is True
         assert long_line in chunks[0].content
@@ -359,12 +362,11 @@ class TestEdgeCasesAndInvariants:
             blocks,
             target_tokens=200,
             max_tokens=300,
-            overlap_tokens=30,
-        )
+            overlap_tokens=30, token_counter=_word_count, max_chars=None)
         _assert_contiguous_indices(chunks)
         assert len(chunks) >= 4
         for chunk in chunks:
-            assert default_token_counter(chunk.content) <= 300
+            assert _word_count(chunk.content) <= 300
 
         input_words = {
             word
@@ -385,8 +387,7 @@ class TestEdgeCasesAndInvariants:
             ],
             target_tokens=60,
             max_tokens=100,
-            overlap_tokens=12,
-        )
+            overlap_tokens=12, token_counter=_word_count, max_chars=None)
         _assert_contiguous_indices(chunks)
         assert len(chunks) >= 3
         first_words = _words(chunks[0].content)
@@ -404,8 +405,7 @@ class TestEdgeCasesAndInvariants:
             target_tokens=120,
             max_tokens=180,
             overlap_tokens=20,
-            token_counter=char_counter,
-        )
+            token_counter=char_counter, max_chars=None)
         _assert_contiguous_indices(chunks)
         assert len(chunks) > 1
         for chunk in chunks:
@@ -418,19 +418,70 @@ class TestEdgeCasesAndInvariants:
             Block(kind="table", text="| K | V |\n| --- | --- |\n| x | 1 |\n| y | 2 |", page=2),
             Block(kind="code", text="```py\nprint('hi')\n```", page=2),
         ]
-        first = chunk_blocks(blocks, target_tokens=100, max_tokens=150, overlap_tokens=15)
-        second = chunk_blocks(blocks, target_tokens=100, max_tokens=150, overlap_tokens=15)
+        first = chunk_blocks(blocks, target_tokens=100, max_tokens=150, overlap_tokens=15, token_counter=_word_count, max_chars=None)
+        second = chunk_blocks(blocks, target_tokens=100, max_tokens=150, overlap_tokens=15, token_counter=_word_count, max_chars=None)
         assert first == second
 
     def test_invalid_arguments_raise_value_error(self) -> None:
         sample = [Block(kind="paragraph", text="hello")]
         with pytest.raises(ValueError):
-            chunk_blocks(sample, target_tokens=0)
+            chunk_blocks(sample, target_tokens=0, token_counter=_word_count)
         with pytest.raises(ValueError):
-            chunk_blocks(sample, target_tokens=500, max_tokens=400)
+            chunk_blocks(sample, target_tokens=500, max_tokens=400, token_counter=_word_count, max_chars=None)
         with pytest.raises(ValueError):
-            chunk_blocks(sample, target_tokens=100, max_tokens=200, overlap_tokens=-1)
+            chunk_blocks(sample, target_tokens=100, max_tokens=200, overlap_tokens=-1, token_counter=_word_count, max_chars=None)
         with pytest.raises(ValueError):
-            chunk_blocks(sample, target_tokens=100, max_tokens=200, overlap_tokens=100)
+            chunk_blocks(sample, target_tokens=100, max_tokens=200, overlap_tokens=100, token_counter=_word_count, max_chars=None)
         with pytest.raises(ValueError):
             chunk_blocks([Block(kind="image", text="nope")])  # type: ignore[arg-type]
+
+
+class TestModelInputLimit:
+    def _check(self, chunks: list[Chunk]) -> None:
+        _assert_contiguous_indices(chunks)
+        for chunk in chunks:
+            assert len(chunk.content) <= DEFAULT_MAX_CHARS
+            assert len(embedding_text(chunk)) <= 2046
+
+    def test_dense_table_repeats_header_and_keeps_every_row_whole(self) -> None:
+        head = "| id | hash | url |\n| --- | --- | --- |"
+        rows = [f"| {i} | {'9f86d081' * 5} | https://example.com/a/path/{i} |" for i in range(300)]
+        chunks = chunk_blocks([Block(kind="table", text=head + "\n" + "\n".join(rows), page=1)])
+        self._check(chunks)
+        assert all(c.content.startswith(head) for c in chunks)
+        assert [r for c in chunks for r in c.content.splitlines()[2:]] == rows
+        assert [c.metadata["table_part"] for c in chunks] == list(range(1, len(chunks) + 1))
+
+    def test_row_longer_than_the_model_limit_loses_no_text(self) -> None:
+        payload = " ".join(f"tok{i}" for i in range(900))
+        table = f"| Key | Payload |\n| --- | --- |\n| a | ok |\n| big | {payload} |\n| c | ok |"
+        chunks = chunk_blocks([Block(kind="table", text=table, page=2)])
+        self._check(chunks)
+        joined = " ".join(c.content for c in chunks)
+        assert all(f"tok{i}" in joined.split() for i in range(900))
+        assert any(c.metadata.get("split_row") for c in chunks)
+        assert "| c | ok |" in joined
+
+    def test_unbroken_text_and_long_code_line(self) -> None:
+        blob = "A1" * 3000
+        for block in (
+            Block(kind="paragraph", text=blob),
+            Block(kind="code", text=f"```\n{blob}\n```"),
+        ):
+            chunks = chunk_blocks([block])
+            self._check(chunks)
+            joined = "".join(c.content.replace("```", "").replace("\n", "") for c in chunks)
+            assert blob in joined or block.kind == "paragraph"
+            assert joined.count("A1") >= 3000
+
+    def test_long_heading_path_is_bounded(self) -> None:
+        chunks = chunk_blocks(
+            [
+                Block(kind="heading", text="H" * 900, level=1),
+                Block(kind="paragraph", text="word " * 2000),
+            ]
+        )
+        self._check(chunks)
+
+    def test_estimate_counts_dense_text_higher_than_words(self) -> None:
+        assert default_token_counter("https://example.com/a1b2c3") > 10

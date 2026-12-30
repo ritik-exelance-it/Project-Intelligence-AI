@@ -22,6 +22,13 @@ DEFAULT_TARGET_TOKENS = 500
 DEFAULT_MAX_TOKENS = 800
 DEFAULT_OVERLAP_TOKENS = 60
 
+# A WordPiece token covers at least one character, so a character cap bounds the
+# token count whatever the estimate says (nomic-embed-text, 2048-token context).
+DEFAULT_MAX_CHARS = 1800
+MAX_HEADING_CHARS = 200
+_DOCUMENT_PREFIX = "search_document: "
+_TOKEN_PIECE_RE = re.compile(r"[A-Za-z]+|\d+|\S")
+
 _HEADING_SEPARATOR = " > "
 _PARAGRAPH_SPLIT_RE = re.compile(r"\n[ \t]*\n+")
 _SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.!?])(?:[\"')\]]*)[ \t]+")
@@ -119,8 +126,26 @@ class _ParsedTable:
 
 
 def default_token_counter(text: str) -> int:
-    """Whitespace-delimited token counter used when no custom counter is injected."""
-    return len(text.split())
+    """Offline estimate of WordPiece tokens, used to size chunks.
+
+    Not exact. The guarantee against overflowing the model is ``max_chars``.
+    """
+    total = 0
+    for piece in _TOKEN_PIECE_RE.findall(text):
+        if piece.isascii() and piece.isalpha():
+            total += (len(piece) + 3) // 4
+        elif piece.isdigit():
+            total += (len(piece) + 1) // 2
+        else:
+            total += 1
+    return total
+
+
+def embedding_text(chunk: Chunk) -> str:
+    """Text to send to the embedding model: prefix, section path, then content."""
+    heading = chunk.heading_path[-MAX_HEADING_CHARS:]
+    body = f"{heading}\n{chunk.content}" if heading else chunk.content
+    return f"{_DOCUMENT_PREFIX}{body}"
 
 
 def chunk_blocks(
@@ -130,6 +155,7 @@ def chunk_blocks(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     overlap_tokens: int = DEFAULT_OVERLAP_TOKENS,
     token_counter: TokenCounter = default_token_counter,
+    max_chars: int | None = DEFAULT_MAX_CHARS,
 ) -> list[Chunk]:
     """Split ordered document blocks into deterministic, structure-aware chunks.
 
@@ -148,7 +174,13 @@ def chunk_blocks(
         within the same section (never across headings, tables, or code).
     token_counter:
         Pure callable returning the token count of a string.
+    max_chars:
+        Absolute content length limit, applied last. A table row longer than
+        this is written as ``column: value`` lines and marked ``split_row``.
+        ``None`` disables the limit.
     """
+    if max_chars is not None and max_chars < 100:
+        raise ValueError("max_chars must be at least 100")
     if target_tokens <= 0:
         raise ValueError("target_tokens must be positive")
     if max_tokens < target_tokens:
@@ -264,6 +296,9 @@ def chunk_blocks(
 
     flush_prose()
 
+    if max_chars is not None:
+        drafts = _enforce_char_limit(drafts, max_chars)
+
     chunks: list[Chunk] = []
     for chunk_index, draft in enumerate(drafts):
         page_number = min(draft.pages) if draft.pages else None
@@ -280,6 +315,130 @@ def chunk_blocks(
             )
         )
     return chunks
+
+
+def _cut_text(text: str, limit: int) -> list[str]:
+    """Cut at a newline or space where possible, mid-word only if unavoidable."""
+    parts: list[str] = []
+    while len(text) > limit:
+        cut = max(text.rfind("\n", 0, limit + 1), text.rfind(" ", 0, limit + 1))
+        if cut < limit // 2:
+            cut = limit
+        parts.append(text[:cut].rstrip())
+        text = text[cut:].lstrip()
+    if text:
+        parts.append(text)
+    return parts
+
+
+def _pack_lines(lines: Sequence[str], limit: int) -> list[str]:
+    """Join whole lines into parts of at most ``limit`` characters."""
+    parts: list[str] = []
+    current = ""
+    for line in lines:
+        for piece in _cut_text(line, limit) or [""]:
+            candidate = f"{current}\n{piece}" if current else piece
+            if len(candidate) <= limit:
+                current = candidate
+            else:
+                parts.append(current)
+                current = piece
+    if current:
+        parts.append(current)
+    return parts
+
+
+def _split_long_table(content: str, limit: int) -> list[tuple[str, bool]]:
+    """Split between rows, repeating the header. Returns ``(text, split_row)``."""
+    lines = content.splitlines()
+    start = next(
+        (
+            i
+            for i in range(len(lines) - 1)
+            if "|" in lines[i]
+            and _is_separator_row(lines[i + 1], len(_split_markdown_row(lines[i])))
+        ),
+        None,
+    )
+    if start is None:
+        return [(part, False) for part in _pack_lines(lines, limit)]
+
+    caption = "\n".join(lines[:start]).strip()
+    head = f"{lines[start]}\n{lines[start + 1]}"
+    if len(head) > limit // 2:  # Header too wide to repeat.
+        return [(part, True) for part in _pack_lines(lines, limit)]
+
+    names = _split_markdown_row(lines[start])
+    parts: list[tuple[str, bool]] = []
+    current: list[str] = []
+    if caption and len(caption) + len(head) + 2 <= limit:
+        prefix = f"{caption}\n\n{head}"
+    else:
+        parts.extend((part, False) for part in _cut_text(caption, limit))
+        prefix = head
+
+    for row in lines[start + 2 :]:
+        if len("\n".join([prefix, *current, row])) <= limit:
+            current.append(row)
+            continue
+        if current:
+            parts.append(("\n".join([prefix, *current]), False))
+            prefix, current = head, []
+        if len(f"{prefix}\n{row}") <= limit:
+            current = [row]
+        else:
+            fields = [f"{n}: {v}" for n, v in zip(names, _split_markdown_row(row))]
+            fields.extend(_split_markdown_row(row)[len(names) :])
+            parts.extend((part, True) for part in _pack_lines(fields, limit))
+            prefix = head
+    if current:
+        parts.append(("\n".join([prefix, *current]), False))
+    return parts
+
+
+def _enforce_char_limit(drafts: list[_DraftChunk], limit: int) -> list[_DraftChunk]:
+    result: list[_DraftChunk] = []
+    tables: list[list[_DraftChunk]] = []
+    for draft in drafts:
+        first = len(result)
+        if draft.metadata.get("chunk_type") == "table":
+            if draft.metadata.get("table_part", 1) == 1 or not tables:
+                tables.append([])
+        if len(draft.content) <= limit:
+            result.append(draft)
+            if draft.metadata.get("chunk_type") == "table":
+                tables[-1].append(draft)
+            continue
+        kind = draft.metadata.get("chunk_type")
+        if kind == "table":
+            pieces = _split_long_table(draft.content, limit)
+        elif kind == "code":
+            opening, closing, body = _extract_fence(draft.content)
+            if opening is not None and closing is not None:
+                room = limit - len(opening) - len(closing) - 2
+                pieces = [
+                    (f"{opening}\n{part}\n{closing}", False)
+                    for part in _pack_lines(body, max(room, 50))
+                ]
+            else:
+                pieces = [(part, False) for part in _pack_lines(body, limit)]
+        else:
+            pieces = [(part, False) for part in _cut_text(draft.content, limit)]
+
+        for text, split_row in pieces:
+            metadata = {k: v for k, v in draft.metadata.items() if k != "oversized"}
+            if split_row:
+                metadata["split_row"] = True
+            result.append(_DraftChunk(text, draft.heading_path, draft.pages, metadata))
+
+        if kind == "table":
+            tables[-1].extend(result[first:])
+
+    for parts in tables:
+        if len(parts) > 1:
+            for number, part in enumerate(parts, start=1):
+                part.metadata = {**part.metadata, "table_part": number, "table_parts": len(parts)}
+    return result
 
 
 def _split_paragraphs(text: str) -> list[str]:
