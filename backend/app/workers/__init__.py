@@ -1,1 +1,1 @@
-"""Background workers."""
+"""Background workers for asynchronous document ingestion."""

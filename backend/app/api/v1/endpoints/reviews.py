@@ -224,4 +224,4 @@ def retry_document(
             detail="Only the uploader or an admin can retry processing",
         )
     result = _call(db, "retry_document_ingestion", {"p_document_id": str(document_id)})
-    return {"document_id": str(document_id), "job_id": result["job_id"], "status": "uploaded"}
+    return {"document_id": str(document_id), "job_id": result["job_id"], "status": result.get("status", "uploaded")}
