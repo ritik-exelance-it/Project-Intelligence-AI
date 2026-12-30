@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -21,6 +22,56 @@ from tests.test_reviews import TEST_KID, _public_jwk
 client = TestClient(app)
 
 
+class _FakeSearchDB:
+    """Minimal fake database for search endpoint tests."""
+    
+    def __init__(self) -> None:
+        self.profiles = {
+            "user-1": {"id": "user-1", "email": "user-1@example.test", "is_active": True, "role": "user"},
+            "rate-limit-test-user": {"id": "rate-limit-test-user", "email": "rate-limit-test-user@example.test", "is_active": True, "role": "user"},
+            "empty-results-user": {"id": "empty-results-user", "email": "empty-results-user@example.test", "is_active": True, "role": "user"},
+        }
+        self.rpc_response: list[dict[str, Any]] = []
+    
+    def table(self, name: str) -> Any:
+        """Return a mock table that handles profile lookups."""
+        mock = Mock()
+        
+        def select(*args: Any, **kwargs: Any) -> Any:
+            select_mock = Mock()
+            
+            def eq(column: str, value: Any) -> Any:
+                eq_mock = Mock()
+                
+                def limit(count: int) -> Any:
+                    limit_mock = Mock()
+                    
+                    def execute() -> SimpleNamespace:
+                        # Return profile data for user lookup
+                        if name == "profiles" and column == "id":
+                            profile = self.profiles.get(value)
+                            return SimpleNamespace(data=[profile] if profile else [])
+                        return SimpleNamespace(data=[])
+                    
+                    limit_mock.execute = execute
+                    return limit_mock
+                
+                eq_mock.limit = limit
+                return eq_mock
+            
+            select_mock.eq = eq
+            return select_mock
+        
+        mock.select = select
+        return mock
+    
+    def rpc(self, _name: str, _params: dict[str, Any]) -> Any:
+        """Mock RPC call."""
+        mock = Mock()
+        mock.execute.return_value = SimpleNamespace(data=self.rpc_response)
+        return mock
+
+
 @pytest.fixture
 def search_env(monkeypatch: pytest.MonkeyPatch):
     """Set up test environment with mocked database and auth."""
@@ -36,15 +87,7 @@ def search_env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(jwks_client, "fetch_data", lambda: jwks_data)
     monkeypatch.setattr(security_module, "jwks_client", jwks_client)
     
-    db = Mock()
-    db.rpc.return_value.execute.return_value.data = []
-    # Mock table access for security module
-    db.table.return_value.select.return_value.eq.return_value.single.return_value.execute.return_value.data = {
-        "id": "user-1",
-        "email": "user-1@example.test",
-        "is_active": True,
-        "role": "user"
-    }
+    db = _FakeSearchDB()
     
     app.dependency_overrides[get_supabase] = lambda: db
     app.dependency_overrides[get_db] = lambda: db
@@ -93,7 +136,7 @@ def test_search_with_valid_query(mock_embeddings_class, search_env):
     # Mock search results
     chunk_id = str(uuid4())
     doc_id = str(uuid4())
-    search_env.db.rpc.return_value.execute.return_value.data = [
+    search_env.db.rpc_response = [
         {
             "chunk_id": chunk_id,
             "document_id": doc_id,
@@ -165,7 +208,7 @@ def test_search_with_project_filter(mock_embeddings_class, search_env):
     mock_embeddings.client.timeout = 15.0
     mock_embeddings_class.return_value = mock_embeddings
     
-    search_env.db.rpc.return_value.execute.return_value.data = []
+    search_env.db.rpc_response = []
     
     project_id = str(uuid4())
     response = client.post(
@@ -186,7 +229,7 @@ def test_search_with_document_filter(mock_embeddings_class, search_env):
     mock_embeddings.client.timeout = 15.0
     mock_embeddings_class.return_value = mock_embeddings
     
-    search_env.db.rpc.return_value.execute.return_value.data = []
+    search_env.db.rpc_response = []
     
     doc_id = str(uuid4())
     response = client.post(
@@ -239,22 +282,30 @@ def test_search_returns_503_on_embedding_error(mock_embeddings_class, search_env
 
 
 @patch("app.rag.retrievers.hybrid.OllamaEmbeddings")
-def test_search_rate_limiting(mock_embeddings_class, search_env):
+def test_search_rate_limiting(mock_embeddings_class, search_env, monkeypatch: pytest.MonkeyPatch):
     """Search should enforce rate limiting (60 requests per minute)."""
+    # Import the endpoint module to get its limiter instance
+    from app.api.v1.endpoints import search
+    from app.core.rate_limit import InMemoryRateLimiter
+    
+    # Replace the search_limiter with a fresh one for this test
+    fresh_limiter = InMemoryRateLimiter(max_requests=60, window_seconds=60)
+    monkeypatch.setattr(search, "search_limiter", fresh_limiter)
+    
     mock_embeddings = Mock()
     mock_embeddings.embed_batch.return_value = [[0.1] * 768]
     mock_embeddings.client = Mock()
     mock_embeddings.client.timeout = 15.0
     mock_embeddings_class.return_value = mock_embeddings
     
-    search_env.db.rpc.return_value.execute.return_value.data = []
+    search_env.db.rpc_response = []
     
     # Make 60 successful requests
     for _ in range(60):
         response = client.post(
             "/api/v1/search",
             json={"query": "test"},
-            headers=search_env.make_headers("user-1"),
+            headers=search_env.make_headers("rate-limit-test-user"),
         )
         assert response.status_code == 200
     
@@ -262,7 +313,7 @@ def test_search_rate_limiting(mock_embeddings_class, search_env):
     response = client.post(
         "/api/v1/search",
         json={"query": "test"},
-        headers=search_env.make_headers("user-1"),
+        headers=search_env.make_headers("rate-limit-test-user"),
     )
     assert response.status_code == 429
     assert "Retry-After" in response.headers
@@ -277,12 +328,12 @@ def test_search_with_empty_results(mock_embeddings_class, search_env):
     mock_embeddings.client.timeout = 15.0
     mock_embeddings_class.return_value = mock_embeddings
     
-    search_env.db.rpc.return_value.execute.return_value.data = []
+    search_env.db.rpc_response = []
     
     response = client.post(
         "/api/v1/search",
         json={"query": "nonexistent"},
-        headers=search_env.make_headers("user-1"),
+        headers=search_env.make_headers("empty-results-user"),
     )
     
     assert response.status_code == 200
