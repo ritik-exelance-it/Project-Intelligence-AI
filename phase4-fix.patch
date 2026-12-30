@@ -1,0 +1,2493 @@
+diff --git a/backend/app/ai/embeddings.py b/backend/app/ai/embeddings.py
+index 08e897f..1520f57 100644
+--- a/backend/app/ai/embeddings.py
++++ b/backend/app/ai/embeddings.py
+@@ -1,191 +1,64 @@
+ """Ollama embeddings client."""
+ from __future__ import annotations
+ 
+-import httpx
+ import math
+-from typing import List
++from typing import Any, Sequence
++
++import httpx
+ 
+ from app.core.config import settings
+-from app.core.logging import get_logger
+ 
+-logger = get_logger(__name__)
++EMBEDDING_DIMENSION = 768  # matches document_chunks.embedding VECTOR(768)
+ 
+ 
+ class EmbeddingError(Exception):
+-    """Base exception for embedding errors."""
+-    pass
+-
+-
+-class OllamaConnectionError(EmbeddingError):
+-    """Failed to connect to Ollama."""
+-    retriable = True
++    """Temporary failure: worth retrying."""
+ 
+ 
+ class InvalidEmbeddingError(EmbeddingError):
+-    """Embedding has wrong dimensions or invalid values."""
+-    retriable = False
++    """Wrong model or bad output: retrying will not help."""
+ 
+ 
+ class OllamaEmbeddings:
+-    """Client for generating embeddings via Ollama."""
+-    
+     def __init__(
+         self,
+         base_url: str | None = None,
+         model: str | None = None,
+-        expected_dimension: int = 768,
+-    ):
+-        self.base_url = base_url or settings.OLLAMA_BASE_URL
++        *,
++        client: httpx.Client | None = None,
++    ) -> None:
++        self.base_url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
+         self.model = model or settings.OLLAMA_EMBEDDING_MODEL
+-        self.expected_dimension = expected_dimension
+-        self.client = httpx.AsyncClient(timeout=60.0)
+-    
+-    async def close(self):
+-        """Close the HTTP client."""
+-        await self.client.aclose()
+-    
+-    async def __aenter__(self):
+-        return self
+-    
+-    async def __aexit__(self, exc_type, exc_val, exc_tb):
+-        await self.close()
+-    
+-    async def embed_text(self, text: str) -> List[float]:
+-        """
+-        Generate embedding for single text.
+-        
+-        Args:
+-            text: Text to embed
+-            
+-        Returns:
+-            List of floats with length equal to expected_dimension (default 768)
+-            
+-        Raises:
+-            OllamaConnectionError: If connection to Ollama fails
+-            InvalidEmbeddingError: If embedding has wrong dimensions or invalid values
+-        """
+-        embeddings = await self.embed_batch([text])
+-        return embeddings[0]
+-    
+-    async def embed_batch(self, texts: List[str]) -> List[List[float]]:
+-        """
+-        Generate embeddings for multiple texts.
+-        
+-        Args:
+-            texts: List of texts to embed
+-            
+-        Returns:
+-            List of embeddings, each with length equal to expected_dimension
+-            
+-        Raises:
+-            OllamaConnectionError: If connection to Ollama fails
+-            InvalidEmbeddingError: If any embedding has wrong dimensions or invalid values
+-        """
+-        if not texts:
+-            return []
+-        
+-        embeddings: List[List[float]] = []
+-        
+-        for text in texts:
+-            try:
+-                # Use POST /api/embed endpoint (not /api/embeddings)
+-                response = await self.client.post(
+-                    f"{self.base_url}/api/embed",
+-                    json={
+-                        "model": self.model,
+-                        "input": text,
+-                        "truncate": False,  # Don't truncate, fail if too long
+-                    },
+-                )
+-                response.raise_for_status()
+-                data = response.json()
+-                
+-                embedding = data.get("embeddings")
+-                if not embedding:
+-                    raise InvalidEmbeddingError(
+-                        f"Ollama response missing 'embeddings' field"
+-                    )
+-                
+-                # Ollama returns array of arrays for batch, take first
+-                if isinstance(embedding[0], list):
+-                    embedding = embedding[0]
+-                
+-                # Validate embedding
+-                self.validate_embedding(embedding)
+-                embeddings.append(embedding)
+-                
+-                logger.debug(
+-                    "embedding_generated",
+-                    text_length=len(text),
+-                    embedding_dim=len(embedding),
+-                )
+-                
+-            except httpx.HTTPError as e:
+-                logger.error(
+-                    "ollama_connection_error",
+-                    error=str(e),
+-                    base_url=self.base_url,
+-                    model=self.model,
+-                )
+-                raise OllamaConnectionError(
+-                    f"Failed to connect to Ollama at {self.base_url}: {e}"
+-                ) from e
+-            except InvalidEmbeddingError:
+-                raise
+-            except Exception as e:
+-                logger.error(
+-                    "embedding_generation_error",
+-                    error=str(e),
+-                    text_length=len(text),
+-                )
+-                raise EmbeddingError(f"Failed to generate embedding: {e}") from e
+-        
+-        return embeddings
+-    
+-    def validate_embedding(self, embedding: List[float]) -> None:
+-        """
+-        Verify embedding has correct dimensions and valid values.
+-        
+-        Checks:
+-        - Length is exactly expected_dimension (default 768)
+-        - All values are floats
+-        - No NaN or infinity values
+-        
+-        Args:
+-            embedding: Embedding vector to validate
+-            
+-        Raises:
+-            InvalidEmbeddingError: If validation fails
+-        """
+-        if not isinstance(embedding, list):
+-            raise InvalidEmbeddingError(
+-                f"Embedding must be a list, got {type(embedding).__name__}"
++        # Shorter than the job lease, so a hung server cannot outlive it.
++        self.client = client or httpx.Client(timeout=120.0)
++
++    def close(self) -> None:
++        self.client.close()
++
++    def embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
++        """Embed all texts in one request, in order."""
++        try:
++            response = self.client.post(
++                f"{self.base_url}/api/embed",
++                # truncate=False: fail loudly instead of silently dropping text.
++                json={"model": self.model, "input": list(texts), "truncate": False},
+             )
+-        
+-        if len(embedding) != self.expected_dimension:
++            response.raise_for_status()
++            vectors = response.json().get("embeddings")
++        except (httpx.HTTPError, ValueError) as exc:
++            raise EmbeddingError(f"Embedding request failed: {exc}") from exc
++
++        if not isinstance(vectors, list) or len(vectors) != len(texts):
++            raise InvalidEmbeddingError("Embedding server returned the wrong number of vectors")
++        for vector in vectors:
++            self._validate(vector)
++        return vectors
++
++    @staticmethod
++    def _validate(vector: Any) -> None:
++        if not isinstance(vector, list) or len(vector) != EMBEDDING_DIMENSION:
+             raise InvalidEmbeddingError(
+-                f"Embedding dimension mismatch: expected {self.expected_dimension}, "
+-                f"got {len(embedding)}"
++                f"Expected a {EMBEDDING_DIMENSION}-dimension embedding; check the model name"
+             )
+-        
+-        for i, value in enumerate(embedding):
+-            if not isinstance(value, (int, float)):
+-                raise InvalidEmbeddingError(
+-                    f"Embedding value at index {i} is not a number: "
+-                    f"{type(value).__name__}"
+-                )
+-            
+-            if math.isnan(value):
+-                raise InvalidEmbeddingError(
+-                    f"Embedding contains NaN at index {i}"
+-                )
+-            
+-            if math.isinf(value):
+-                raise InvalidEmbeddingError(
+-                    f"Embedding contains infinity at index {i}"
+-                )
+-        
+-        logger.debug(
+-            "embedding_validated",
+-            dimension=len(embedding),
+-        )
++        if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in vector):
++            raise InvalidEmbeddingError("Embedding contains a non-finite value")
+diff --git a/backend/app/api/v1/endpoints/reviews.py b/backend/app/api/v1/endpoints/reviews.py
+index 1105c35..3f96370 100644
+--- a/backend/app/api/v1/endpoints/reviews.py
++++ b/backend/app/api/v1/endpoints/reviews.py
+@@ -224,4 +224,4 @@ def retry_document(
+             detail="Only the uploader or an admin can retry processing",
+         )
+     result = _call(db, "retry_document_ingestion", {"p_document_id": str(document_id)})
+-    return {"document_id": str(document_id), "job_id": result["job_id"], "status": "uploaded"}
++    return {"document_id": str(document_id), "job_id": result["job_id"], "status": result.get("status", "uploaded")}
+diff --git a/backend/app/services/embedding_service.py b/backend/app/services/embedding_service.py
+deleted file mode 100644
+index 003a9cb..0000000
+--- a/backend/app/services/embedding_service.py
++++ /dev/null
+@@ -1,409 +0,0 @@
+-"""Embedding service for processing approved documents."""
+-from __future__ import annotations
+-
+-import asyncio
+-from typing import Any, List, Tuple
+-from datetime import datetime, timezone
+-
+-from app.ai.embeddings import OllamaEmbeddings, InvalidEmbeddingError, OllamaConnectionError
+-from app.ingestion.parser import parse_document
+-from app.ingestion.chunker import chunk_blocks, embedding_text, Chunk
+-from app.ingestion.isolation import run_isolated
+-from app.core.logging import get_logger
+-from app.core.config import settings
+-
+-logger = get_logger(__name__)
+-
+-
+-class EmbeddingService:
+-    """Service for embedding approved documents."""
+-    
+-    def __init__(self, db: Any, worker_id: str):
+-        self.db = db
+-        self.worker_id = worker_id
+-        self.embeddings = OllamaEmbeddings()
+-    
+-    async def close(self):
+-        """Close resources."""
+-        await self.embeddings.close()
+-    
+-    async def __aenter__(self):
+-        return self
+-    
+-    async def __aexit__(self, exc_type, exc_val, exc_tb):
+-        await self.close()
+-    
+-    async def process_embedding_job(self, job_id: str):
+-        """
+-        Process a single embedding job.
+-        
+-        Args:
+-            job_id: ID of the ingestion_job to process
+-            
+-        Raises:
+-            Exception: If processing fails
+-        """
+-        logger.info("embedding_job_started", job_id=job_id, worker_id=self.worker_id)
+-        
+-        # Get job details
+-        job = await self._get_job(job_id)
+-        if not job:
+-            logger.warning("embedding_job_not_found", job_id=job_id)
+-            return
+-        
+-        document_version_id = job["document_version_id"]
+-        
+-        try:
+-            # Update heartbeat
+-            await self._update_heartbeat(job_id)
+-            
+-            # Fetch document version and file
+-            version_data = await self._get_document_version(document_version_id)
+-            if not version_data:
+-                raise Exception(f"Document version {document_version_id} not found")
+-            
+-            document_id = version_data["document_id"]
+-            project_id = await self._get_project_id(document_id)
+-            
+-            # Update heartbeat
+-            await self._update_heartbeat(job_id)
+-            
+-            # Fetch file from storage
+-            file_content = await self._fetch_file_from_storage(
+-                version_data["storage_path"]
+-            )
+-            
+-            # Update heartbeat
+-            await self._update_heartbeat(job_id)
+-            
+-            # Parse document with isolation
+-            logger.info(
+-                "parsing_document",
+-                document_version_id=document_version_id,
+-                filename=version_data["original_filename"],
+-            )
+-            
+-            parsed_doc = await self._parse_document_isolated(
+-                version_data["original_filename"],
+-                file_content,
+-            )
+-            
+-            # Update heartbeat
+-            await self._update_heartbeat(job_id)
+-            
+-            # Chunk document
+-            logger.info(
+-                "chunking_document",
+-                document_version_id=document_version_id,
+-                block_count=len(parsed_doc.blocks),
+-            )
+-            
+-            chunks = chunk_blocks(parsed_doc.blocks)
+-            
+-            if not chunks:
+-                logger.warning(
+-                    "no_chunks_generated",
+-                    document_version_id=document_version_id,
+-                )
+-                # Mark as indexed even with no chunks
+-                await self._mark_indexed(
+-                    job_id,
+-                    document_version_id,
+-                    document_id,
+-                    [],
+-                    project_id,
+-                )
+-                return
+-            
+-            logger.info(
+-                "chunks_generated",
+-                document_version_id=document_version_id,
+-                chunk_count=len(chunks),
+-            )
+-            
+-            # Update heartbeat
+-            await self._update_heartbeat(job_id)
+-            
+-            # Generate embeddings
+-            logger.info(
+-                "generating_embeddings",
+-                document_version_id=document_version_id,
+-                chunk_count=len(chunks),
+-            )
+-            
+-            chunk_data = await self._generate_embeddings_for_chunks(
+-                chunks,
+-                job_id,
+-            )
+-            
+-            # Update heartbeat
+-            await self._update_heartbeat(job_id)
+-            
+-            # Save chunks and mark as indexed (atomic)
+-            logger.info(
+-                "saving_chunks",
+-                document_version_id=document_version_id,
+-                chunk_count=len(chunk_data),
+-            )
+-            
+-            await self._mark_indexed(
+-                job_id,
+-                document_version_id,
+-                document_id,
+-                chunk_data,
+-                project_id,
+-            )
+-            
+-            logger.info(
+-                "embedding_job_completed",
+-                job_id=job_id,
+-                document_version_id=document_version_id,
+-                chunk_count=len(chunk_data),
+-            )
+-            
+-        except (OllamaConnectionError, InvalidEmbeddingError) as e:
+-            # Retriable or validation errors
+-            logger.error(
+-                "embedding_job_failed",
+-                job_id=job_id,
+-                document_version_id=document_version_id,
+-                error=str(e),
+-                error_type=type(e).__name__,
+-            )
+-            await self._mark_failed(
+-                job_id,
+-                document_version_id,
+-                str(e),
+-            )
+-            raise
+-        except Exception as e:
+-            logger.error(
+-                "embedding_job_error",
+-                job_id=job_id,
+-                document_version_id=document_version_id,
+-                error=str(e),
+-            )
+-            await self._mark_failed(
+-                job_id,
+-                document_version_id,
+-                str(e),
+-            )
+-            raise
+-    
+-    async def _parse_document_isolated(
+-        self,
+-        filename: str,
+-        file_content: bytes,
+-    ) -> Any:
+-        """Parse document in isolated process."""
+-        loop = asyncio.get_event_loop()
+-        
+-        def _parse():
+-            return parse_document(filename, file_content)
+-        
+-        # Run in executor to avoid blocking
+-        parsed_doc = await loop.run_in_executor(
+-            None,
+-            run_isolated,
+-            _parse,
+-            (),
+-            settings.INGESTION_PARSE_TIMEOUT_SECONDS,
+-            settings.INGESTION_PARSE_MEMORY_MB,
+-        )
+-        
+-        return parsed_doc
+-    
+-    async def _generate_embeddings_for_chunks(
+-        self,
+-        chunks: List[Chunk],
+-        job_id: str,
+-    ) -> List[Tuple[Chunk, List[float]]]:
+-        """
+-        Generate embeddings for all chunks with periodic heartbeats.
+-        
+-        Args:
+-            chunks: List of chunks to embed
+-            job_id: Job ID for heartbeat updates
+-            
+-        Returns:
+-            List of (chunk, embedding) tuples
+-        """
+-        chunk_data: List[Tuple[Chunk, List[float]]] = []
+-        
+-        # Process in batches of 10
+-        batch_size = 10
+-        for i in range(0, len(chunks), batch_size):
+-            batch_chunks = chunks[i:i + batch_size]
+-            
+-            # Prepare embedding texts
+-            texts = [embedding_text(chunk) for chunk in batch_chunks]
+-            
+-            # Generate embeddings
+-            embeddings = await self.embeddings.embed_batch(texts)
+-            
+-            # Pair chunks with embeddings
+-            for chunk, emb in zip(batch_chunks, embeddings):
+-                chunk_data.append((chunk, emb))
+-            
+-            # Update heartbeat after each batch
+-            await self._update_heartbeat(job_id)
+-            
+-            logger.debug(
+-                "batch_embedded",
+-                job_id=job_id,
+-                batch_number=i // batch_size + 1,
+-                batch_size=len(batch_chunks),
+-            )
+-        
+-        return chunk_data
+-    
+-    async def _get_job(self, job_id: str) -> dict | None:
+-        """Fetch job details."""
+-        result = self.db.table("ingestion_jobs").select("*").eq("id", job_id).execute()
+-        if result.data and len(result.data) > 0:
+-            return result.data[0]
+-        return None
+-    
+-    async def _get_document_version(self, version_id: str) -> dict | None:
+-        """Fetch document version details."""
+-        result = (
+-            self.db.table("document_versions")
+-            .select("*")
+-            .eq("id", version_id)
+-            .execute()
+-        )
+-        if result.data and len(result.data) > 0:
+-            return result.data[0]
+-        return None
+-    
+-    async def _get_project_id(self, document_id: str) -> str:
+-        """Get project_id for a document."""
+-        result = (
+-            self.db.table("documents")
+-            .select("project_id")
+-            .eq("id", document_id)
+-            .execute()
+-        )
+-        if result.data and len(result.data) > 0:
+-            return result.data[0]["project_id"]
+-        raise Exception(f"Document {document_id} not found")
+-    
+-    async def _fetch_file_from_storage(self, storage_path: str) -> bytes:
+-        """Fetch file from Supabase Storage."""
+-        try:
+-            response = self.db.storage.from_("documents").download(storage_path)
+-            return response
+-        except Exception as e:
+-            logger.error("storage_fetch_failed", storage_path=storage_path, error=str(e))
+-            raise Exception(f"Failed to fetch file from storage: {e}") from e
+-    
+-    async def _update_heartbeat(self, job_id: str):
+-        """Update job started_at to prevent stuck-job recovery."""
+-        now = datetime.now(timezone.utc).isoformat()
+-        self.db.table("ingestion_jobs").update({"started_at": now}).eq("id", job_id).execute()
+-    
+-    async def _mark_indexed(
+-        self,
+-        job_id: str,
+-        document_version_id: str,
+-        document_id: str,
+-        chunk_data: List[Tuple[Chunk, List[float]]],
+-        project_id: str,
+-    ):
+-        """
+-        Atomically replace chunks and mark document as indexed.
+-        
+-        Uses database function that:
+-        1. Verifies job is still running and owned by this worker
+-        2. Verifies version is still current and approved
+-        3. Deletes old chunks for this version
+-        4. Inserts new chunks
+-        5. Updates document and version status to 'indexed'
+-        6. Marks job as completed
+-        """
+-        # Prepare chunk records
+-        chunk_records = []
+-        for chunk, embedding in chunk_data:
+-            chunk_records.append({
+-                "document_version_id": document_version_id,
+-                "project_id": project_id,
+-                "chunk_index": chunk.chunk_index,
+-                "content": chunk.content,
+-                "heading_path": chunk.heading_path or "",
+-                "page_number": chunk.page_number,
+-                "metadata": chunk.metadata,
+-                "embedding": embedding,  # Will be converted to pgvector
+-            })
+-        
+-        # Call database function
+-        try:
+-            result = self.db.rpc(
+-                "replace_chunks_and_mark_indexed",
+-                {
+-                    "p_job_id": job_id,
+-                    "p_document_version_id": document_version_id,
+-                    "p_document_id": document_id,
+-                    "p_chunks": chunk_records,
+-                }
+-            ).execute()
+-            
+-            if not result.data or not result.data[0]:
+-                raise Exception("Function returned false - job or version state changed")
+-            
+-            logger.info(
+-                "chunks_saved_and_marked_indexed",
+-                document_version_id=document_version_id,
+-                chunk_count=len(chunk_records),
+-            )
+-        except Exception as e:
+-            logger.error(
+-                "mark_indexed_failed",
+-                document_version_id=document_version_id,
+-                error=str(e),
+-            )
+-            raise
+-    
+-    async def _mark_failed(
+-        self,
+-        job_id: str,
+-        document_version_id: str,
+-        error_message: str,
+-    ):
+-        """
+-        Mark job, version, and document as failed.
+-        
+-        Uses database function that:
+-        1. Verifies job is still running and owned by this worker
+-        2. Updates job status to 'failed' with error message
+-        3. Updates version status to 'failed'
+-        4. Updates document status to 'failed'
+-        """
+-        try:
+-            result = self.db.rpc(
+-                "mark_embedding_job_failed",
+-                {
+-                    "p_job_id": job_id,
+-                    "p_document_version_id": document_version_id,
+-                    "p_error_message": error_message,
+-                }
+-            ).execute()
+-            
+-            if not result.data or not result.data[0]:
+-                logger.warning(
+-                    "mark_failed_skipped",
+-                    job_id=job_id,
+-                    reason="job_or_version_state_changed",
+-                )
+-            else:
+-                logger.info(
+-                    "marked_as_failed",
+-                    job_id=job_id,
+-                    document_version_id=document_version_id,
+-                )
+-        except Exception as e:
+-            logger.error(
+-                "mark_failed_error",
+-                job_id=job_id,
+-                error=str(e),
+-            )
+-            # Don't raise - this is best-effort cleanup
+diff --git a/backend/app/workers/__init__.py b/backend/app/workers/__init__.py
+index 70313c6..bd31214 100644
+--- a/backend/app/workers/__init__.py
++++ b/backend/app/workers/__init__.py
+@@ -1 +1 @@
+-"""Background workers."""
++"""Background workers for asynchronous document ingestion."""
+diff --git a/backend/app/workers/embedding_worker.py b/backend/app/workers/embedding_worker.py
+index 330d280..6e973fd 100644
+--- a/backend/app/workers/embedding_worker.py
++++ b/backend/app/workers/embedding_worker.py
+@@ -1,130 +1,197 @@
+-"""Background worker for embedding approved documents."""
+-import asyncio
+-import signal
+-import sys
+-import uuid
++"""Worker that chunks and embeds approved document versions.
++
++Run with ``python -m app.workers.embedding_worker``. Claiming, retries and stale
++recovery use the same database functions as the ingestion worker.
++"""
++from __future__ import annotations
++
+ from datetime import datetime, timezone
++import signal
++import threading
++from typing import Any, Callable
+ 
+-from app.core.supabase import get_supabase
++from app.ai.embeddings import EmbeddingError, InvalidEmbeddingError, OllamaEmbeddings
++from app.core.config import settings
+ from app.core.logging import configure_logging, get_logger
+-from app.services.embedding_service import EmbeddingService
++from app.core.supabase import get_supabase
++from app.ingestion.chunker import chunk_blocks, embedding_text
++from app.ingestion.extractors import DocumentParseError, ParsedDocument
++from app.ingestion.isolation import run_isolated
++from app.ingestion.parser import parse_document
++from app.ingestion.pipeline import _clean
++from app.workers.ingestion_worker import (
++    DEFAULT_MAX_ATTEMPTS,
++    DEFAULT_STALE_AFTER_SECONDS,
++    PermanentIngestionError,
++    claim_next_job,
++    recover_stuck_jobs,
++)
+ 
+-configure_logging()
+ logger = get_logger(__name__)
+ 
+-# Graceful shutdown flag
+-shutdown_requested = False
++BATCH_SIZE = 16
++POLL_SECONDS = 5.0
++RETRY_DELAY_SECONDS = 30.0  # give a restarting Ollama time before the next attempt
++
++Parser = Callable[[str, bytes], ParsedDocument]
++
++
++class LeaseLost(Exception):
++    """The job timed out and was recovered; this attempt must stop."""
++
++
++def isolated_parser(filename: str, content: bytes) -> ParsedDocument:
++    return run_isolated(
++        parse_document,
++        (filename, content),
++        timeout_seconds=settings.INGESTION_PARSE_TIMEOUT_SECONDS,
++        memory_limit_mb=settings.INGESTION_PARSE_MEMORY_MB,
++    )
+ 
+ 
+-def signal_handler(signum, frame):
+-    """Handle shutdown signals."""
+-    global shutdown_requested
+-    logger.info("shutdown_signal_received", signal=signum)
+-    shutdown_requested = True
++def _heartbeat(db: Any, job_id: str, attempt: int) -> None:
++    rows = (
++        db.table("ingestion_jobs")
++        .update({"started_at": datetime.now(timezone.utc).isoformat()})
++        .eq("id", job_id)
++        .eq("status", "running")
++        .eq("attempts", attempt)
++        .execute()
++    ).data
++    if not rows:
++        raise LeaseLost()
+ 
+ 
+-async def claim_embedding_job(db, worker_id: str) -> str | None:
+-    """
+-    Claim a pending embedding job.
+-    
+-    Args:
+-        db: Supabase client
+-        worker_id: Unique worker ID
+-        
+-    Returns:
+-        Job ID if claimed, None if no jobs available
+-    """
++def process_job(
++    db: Any,
++    job: dict[str, Any],
++    embedder: OllamaEmbeddings,
++    *,
++    parser: Parser = isolated_parser,
++    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
++) -> str | None:
++    """Return ``indexed``, ``superseded``, ``pending``, ``failed`` or None (lease lost)."""
++    job_id = str(job["id"])
++    attempt = int(job["attempts"])
++    version_id = str(job["document_version_id"])
++
+     try:
+-        # Use FOR UPDATE SKIP LOCKED pattern via RPC
+-        result = db.rpc(
+-            "claim_ingestion_job",
++        versions = (
++            db.table("document_versions")
++            .select("original_filename,storage_path")
++            .eq("id", version_id)
++            .limit(1)
++            .execute()
++        ).data
++        if not versions:
++            raise PermanentIngestionError("Document version not found")
++        content = db.storage.from_("documents").download(versions[0]["storage_path"])
++
++        _heartbeat(db, job_id, attempt)
++        chunks = chunk_blocks(parser(versions[0]["original_filename"], content).blocks)
++        if not chunks:
++            raise PermanentIngestionError("No text could be extracted to index")
++
++        vectors: list[list[float]] = []
++        for start in range(0, len(chunks), BATCH_SIZE):
++            _heartbeat(db, job_id, attempt)
++            batch = chunks[start:start + BATCH_SIZE]
++            vectors += embedder.embed_batch([_clean(embedding_text(c)) for c in batch])
++
++        _heartbeat(db, job_id, attempt)
++        outcome = db.rpc(
++            "complete_embed_job",
+             {
+-                "p_job_type": "embed",
+-                "p_worker_id": worker_id,
+-            }
+-        ).execute()
+-        
+-        if result.data and len(result.data) > 0:
+-            job_id = result.data[0]
+-            logger.info(
+-                "job_claimed",
+-                job_id=job_id,
+-                worker_id=worker_id,
+-                job_type="embed",
+-            )
+-            return job_id
+-        
+-        return None
+-    except Exception as e:
+-        logger.error("claim_job_error", error=str(e), worker_id=worker_id)
++                "p_job_id": job_id,
++                "p_attempt": attempt,
++                "p_chunks": [
++                    {
++                        "chunk_index": chunk.chunk_index,
++                        "content": _clean(chunk.content),
++                        "heading_path": _clean(chunk.heading_path),
++                        "page_number": chunk.page_number,
++                        "metadata": _clean(chunk.metadata),
++                        "embedding": vector,
++                    }
++                    for chunk, vector in zip(chunks, vectors, strict=True)
++                ],
++            },
++        ).execute().data
++        logger.info("embed_job_finished", job_id=job_id, outcome=outcome, chunks=len(chunks))
++        return outcome
++
++    except LeaseLost:
++        logger.warning("embed_job_lease_lost", job_id=job_id, attempts=attempt)
+         return None
++    except Exception as exc:
++        permanent = isinstance(
++            exc, (DocumentParseError, PermanentIngestionError, InvalidEmbeddingError)
++        )
++        # Shown to users, so keep server addresses and internals out of it.
++        if permanent:
++            message = str(exc)[:1000]
++        elif isinstance(exc, EmbeddingError):
++            message = "Could not get embeddings from the embedding server"
++        else:
++            message = f"Temporary processing error ({type(exc).__name__})"
++        outcome = db.rpc(
++            "fail_ingestion_job",
++            {
++                "p_job_id": job_id,
++                "p_attempt": attempt,
++                "p_error": message,
++                "p_max_attempts": max_attempts,
++                "p_permanent": permanent,
++            },
++        ).execute().data
++        logger.warning(
++            "embed_job_attempt_failed",
++            job_id=job_id,
++            attempts=attempt,
++            outcome=outcome,
++            error=str(exc)[:1000],
++        )
++        return outcome
+ 
+ 
+-async def run_worker():
+-    """Main worker loop."""
+-    worker_id = f"embedding-worker-{uuid.uuid4().hex[:8]}"
+-    
+-    logger.info(
+-        "embedding_worker_started",
+-        worker_id=worker_id,
+-        timestamp=datetime.now(timezone.utc).isoformat(),
+-    )
+-    
+-    # Register signal handlers
+-    signal.signal(signal.SIGTERM, signal_handler)
+-    signal.signal(signal.SIGINT, signal_handler)
+-    
+-    db = get_supabase()
+-    
+-    while not shutdown_requested:
+-        try:
+-            # Try to claim a job
+-            job_id = await claim_embedding_job(db, worker_id)
+-            
+-            if job_id:
+-                # Process the job
+-                async with EmbeddingService(db, worker_id) as service:
+-                    try:
+-                        await service.process_embedding_job(job_id)
+-                    except Exception as e:
+-                        logger.error(
+-                            "job_processing_error",
+-                            job_id=job_id,
+-                            worker_id=worker_id,
+-                            error=str(e),
+-                        )
+-                        # Job status is already updated by service
+-                        # Continue to next job
+-            else:
+-                # No jobs available, sleep
+-                await asyncio.sleep(5)
+-        
+-        except Exception as e:
+-            logger.error(
+-                "worker_loop_error",
+-                worker_id=worker_id,
+-                error=str(e),
+-            )
+-            # Sleep before retrying
+-            await asyncio.sleep(10)
+-    
+-    logger.info(
+-        "embedding_worker_stopped",
+-        worker_id=worker_id,
+-        timestamp=datetime.now(timezone.utc).isoformat(),
++def run_once(db: Any, embedder: OllamaEmbeddings, *, parser: Parser = isolated_parser) -> tuple[bool, str | None]:
++    """Process at most one job. Returns ``(claimed, outcome)``."""
++    recover_stuck_jobs(
++        db,
++        stale_after_seconds=max(
++            DEFAULT_STALE_AFTER_SECONDS, settings.INGESTION_PARSE_TIMEOUT_SECONDS * 2
++        ),
+     )
++    job = claim_next_job(db, job_types=("embed",))
++    if job is None:
++        return False, None
++    return True, process_job(db, job, embedder, parser=parser)
+ 
+ 
+-def main():
+-    """Entry point for the embedding worker."""
++def main() -> None:
++    configure_logging()
++    stop = threading.Event()
++    for signum in (signal.SIGINT, signal.SIGTERM):
++        signal.signal(signum, lambda *_: stop.set())
++
++    db = get_supabase()
++    embedder = OllamaEmbeddings()
++    logger.info("embedding_worker_started", model=embedder.model)
+     try:
+-        asyncio.run(run_worker())
+-    except KeyboardInterrupt:
+-        logger.info("worker_interrupted")
+-        sys.exit(0)
+-    except Exception as e:
+-        logger.error("worker_fatal_error", error=str(e))
+-        sys.exit(1)
++        while not stop.is_set():
++            try:
++                claimed, outcome = run_once(db, embedder)
++            except Exception as exc:  # a database outage must not kill the worker
++                logger.error("embedding_worker_poll_failed", error=str(exc))
++                stop.wait(RETRY_DELAY_SECONDS)
++                continue
++            if outcome == "pending":
++                stop.wait(RETRY_DELAY_SECONDS)
++            elif not claimed:
++                stop.wait(POLL_SECONDS)
++    finally:
++        embedder.close()
++    logger.info("embedding_worker_stopped")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/backend/tests/conftest.py b/backend/tests/conftest.py
+index c7a10c8..3da2b49 100644
+--- a/backend/tests/conftest.py
++++ b/backend/tests/conftest.py
+@@ -1,35 +1,17 @@
+-"""Pytest configuration and fixtures."""
+-import pytest
+-from typing import List
++"""Prevent the test suite from targeting a hosted Supabase project."""
++import os
+ 
++import pytest
+ 
+-@pytest.fixture
+-def mock_ollama_embeddings(monkeypatch):
+-    """Mock OllamaEmbeddings to return fake 768-dim vectors."""
+-    from app.ai.embeddings import OllamaEmbeddings
+-    
+-    async def mock_embed_text(self, text: str) -> List[float]:
+-        """Return fake 768-dimensional embedding."""
+-        return [0.1] * 768
+-    
+-    async def mock_embed_batch(self, texts: List[str]) -> List[List[float]]:
+-        """Return fake embeddings for batch."""
+-        return [[0.1] * 768 for _ in texts]
+-    
+-    monkeypatch.setattr(OllamaEmbeddings, 'embed_text', mock_embed_text)
+-    monkeypatch.setattr(OllamaEmbeddings, 'embed_batch', mock_embed_batch)
++from app.core.config import settings
++from app.core.local_test_guard import require_local_supabase_url
+ 
+ 
+-@pytest.fixture
+-def sample_pdf_blocks():
+-    """Sample parsed PDF blocks for testing."""
+-    from app.ingestion.chunker import Block
+-    
+-    return [
+-        Block(kind="heading", text="Introduction", level=1, page=1),
+-        Block(kind="paragraph", text="This is the first paragraph of the document.", page=1),
+-        Block(kind="paragraph", text="This is the second paragraph with more content.", page=1),
+-        Block(kind="heading", text="Methods", level=1, page=2),
+-        Block(kind="paragraph", text="The methodology section describes the approach.", page=2),
+-        Block(kind="table", text="| Column1 | Column2 |\n|---------|----------|\n| Value1  | Value2   |", page=2),
+-    ]
++def pytest_sessionstart(session: pytest.Session) -> None:
++    try:
++        require_local_supabase_url(settings.SUPABASE_URL)
++        database_url = os.getenv("LOCAL_SUPABASE_DB_URL")
++        if database_url:
++            require_local_supabase_url(database_url, "LOCAL_SUPABASE_DB_URL")
++    except ValueError as error:
++        pytest.exit(str(error), returncode=4)
+diff --git a/backend/tests/integration/__init__.py b/backend/tests/integration/__init__.py
+deleted file mode 100644
+index c210fac..0000000
+--- a/backend/tests/integration/__init__.py
++++ /dev/null
+@@ -1 +0,0 @@
+-"""Integration tests."""
+diff --git a/backend/tests/integration/test_embedding_worker.py b/backend/tests/integration/test_embedding_worker.py
+deleted file mode 100644
+index 9037446..0000000
+--- a/backend/tests/integration/test_embedding_worker.py
++++ /dev/null
+@@ -1,248 +0,0 @@
+-"""Integration tests for embedding worker (mocked Ollama and DB)."""
+-import pytest
+-from unittest.mock import Mock, AsyncMock, MagicMock, patch
+-from app.services.embedding_service import EmbeddingService
+-from app.ingestion.parser import parse_document
+-from app.ingestion.chunker import chunk_blocks
+-
+-
+-@pytest.mark.asyncio
+-async def test_full_embedding_pipeline_with_mocks(mock_ollama_embeddings, tmp_path):
+-    """Test complete pipeline from document to chunks with mocked dependencies."""
+-    # Create a simple test PDF content
+-    test_content = b"%PDF-1.4\nTest content"
+-    
+-    # Mock database
+-    mock_db = Mock()
+-    
+-    # Mock get_job - returns job data
+-    job_response = Mock()
+-    job_response.data = [{
+-        "id": "job-123",
+-        "document_version_id": "version-123",
+-        "status": "running",
+-    }]
+-    
+-    # Mock get_document_version
+-    version_response = Mock()
+-    version_response.data = [{
+-        "id": "version-123",
+-        "document_id": "doc-123",
+-        "original_filename": "test.txt",
+-        "storage_path": "test/test.txt",
+-        "status": "approved_pending_index",
+-    }]
+-    
+-    # Mock get_project_id
+-    project_response = Mock()
+-    project_response.data = [{"project_id": "project-123"}]
+-    
+-    # Set up mock chain for different calls
+-    select_mock = Mock()
+-    eq_mock = Mock()
+-    execute_mock = Mock()
+-    
+-    execute_mock.side_effect = [job_response, version_response, project_response]
+-    eq_mock.return_value.execute = execute_mock
+-    select_mock.return_value.eq = eq_mock
+-    mock_db.table.return_value.select = select_mock
+-    
+-    # Mock update for heartbeat
+-    update_mock = Mock()
+-    update_mock.return_value.eq.return_value.execute.return_value = Mock()
+-    mock_db.table.return_value.update = update_mock
+-    
+-    # Mock storage fetch
+-    mock_db.storage.from_.return_value.download.return_value = b"This is test content for embedding."
+-    
+-    # Mock RPC call for mark_indexed
+-    mock_db.rpc.return_value.execute.return_value = Mock(data=[True])
+-    
+-    # Create service
+-    service = EmbeddingService(mock_db, "test-worker")
+-    
+-    # Process job (will use mocked Ollama from fixture)
+-    with patch('app.services.embedding_service.parse_document') as mock_parse:
+-        from app.ingestion.chunker import Block
+-        
+-        # Mock parse to return simple blocks
+-        mock_parsed = Mock()
+-        mock_parsed.blocks = [
+-            Block(kind="paragraph", text="This is test content.", page=1),
+-        ]
+-        
+-        with patch('app.services.embedding_service.run_isolated', return_value=mock_parsed):
+-            await service.process_embedding_job("job-123")
+-    
+-    # Verify RPC was called to mark indexed
+-    assert mock_db.rpc.called
+-    call_args = mock_db.rpc.call_args
+-    assert call_args[0][0] == "replace_chunks_and_mark_indexed"
+-    
+-    await service.close()
+-
+-
+-@pytest.mark.asyncio  
+-async def test_embedding_service_handles_parse_error(mock_ollama_embeddings):
+-    """Test that service handles parsing errors gracefully."""
+-    from app.ingestion.extractors import DocumentParseError
+-    
+-    mock_db = Mock()
+-    
+-    # Mock get_job
+-    job_response = Mock()
+-    job_response.data = [{
+-        "id": "job-123",
+-        "document_version_id": "version-123",
+-        "status": "running",
+-    }]
+-    
+-    version_response = Mock()
+-    version_response.data = [{
+-        "id": "version-123",
+-        "document_id": "doc-123",
+-        "original_filename": "test.pdf",
+-        "storage_path": "test/test.pdf",
+-    }]
+-    
+-    project_response = Mock()
+-    project_response.data = [{"project_id": "project-123"}]
+-    
+-    select_mock = Mock()
+-    eq_mock = Mock()
+-    execute_mock = Mock()
+-    
+-    execute_mock.side_effect = [job_response, version_response, project_response]
+-    eq_mock.return_value.execute = execute_mock
+-    select_mock.return_value.eq = eq_mock
+-    mock_db.table.return_value.select = select_mock
+-    
+-    # Mock update for heartbeat
+-    update_mock = Mock()
+-    update_mock.return_value.eq.return_value.execute.return_value = Mock()
+-    mock_db.table.return_value.update = update_mock
+-    
+-    mock_db.storage.from_.return_value.download.return_value = b"invalid content"
+-    mock_db.rpc.return_value.execute.return_value = Mock(data=[True])
+-    
+-    service = EmbeddingService(mock_db, "test-worker")
+-    
+-    # Mock parse to raise error
+-    with patch('app.services.embedding_service.run_isolated', side_effect=DocumentParseError("Parse failed")):
+-        with pytest.raises(Exception):
+-            await service.process_embedding_job("job-123")
+-    
+-    # Verify mark_failed was called
+-    assert mock_db.rpc.called
+-    call_args = mock_db.rpc.call_args
+-    assert call_args[0][0] == "mark_embedding_job_failed"
+-    
+-    await service.close()
+-
+-
+-@pytest.mark.asyncio
+-async def test_embedding_service_updates_heartbeat(mock_ollama_embeddings):
+-    """Test that service updates heartbeat during long jobs."""
+-    mock_db = Mock()
+-    
+-    # Track heartbeat updates
+-    heartbeat_calls = []
+-    
+-    def track_heartbeat(*args, **kwargs):
+-        heartbeat_calls.append(args)
+-        return Mock(data=[])
+-    
+-    mock_db.table.return_value.update.return_value.eq.return_value.execute.side_effect = track_heartbeat
+-    
+-    service = EmbeddingService(mock_db, "test-worker")
+-    
+-    # Update heartbeat
+-    await service._update_heartbeat("job-123")
+-    
+-    # Should have been called
+-    assert len(heartbeat_calls) > 0
+-    
+-    await service.close()
+-
+-
+-@pytest.mark.asyncio
+-async def test_empty_document_handled_gracefully(mock_ollama_embeddings):
+-    """Test that documents with no content are handled without errors."""
+-    mock_db = Mock()
+-    
+-    # Mock get_job
+-    job_response = Mock()
+-    job_response.data = [{
+-        "id": "job-123",
+-        "document_version_id": "version-123",
+-        "status": "running",
+-    }]
+-    
+-    version_response = Mock()
+-    version_response.data = [{
+-        "id": "version-123",
+-        "document_id": "doc-123",
+-        "original_filename": "empty.txt",
+-        "storage_path": "test/empty.txt",
+-    }]
+-    
+-    project_response = Mock()
+-    project_response.data = [{"project_id": "project-123"}]
+-    
+-    select_mock = Mock()
+-    eq_mock = Mock()
+-    execute_mock = Mock()
+-    
+-    execute_mock.side_effect = [job_response, version_response, project_response]
+-    eq_mock.return_value.execute = execute_mock
+-    select_mock.return_value.eq = eq_mock
+-    mock_db.table.return_value.select = select_mock
+-    
+-    # Mock update for heartbeat
+-    update_mock = Mock()
+-    update_mock.return_value.eq.return_value.execute.return_value = Mock()
+-    mock_db.table.return_value.update = update_mock
+-    
+-    mock_db.storage.from_.return_value.download.return_value = b""
+-    mock_db.rpc.return_value.execute.return_value = Mock(data=[True])
+-    
+-    service = EmbeddingService(mock_db, "test-worker")
+-    
+-    # Mock parse to return no blocks
+-    with patch('app.services.embedding_service.run_isolated') as mock_isolated:
+-        mock_parsed = Mock()
+-        mock_parsed.blocks = []
+-        mock_isolated.return_value = mock_parsed
+-        
+-        # Should complete without error
+-        await service.process_embedding_job("job-123")
+-    
+-    # Should still mark as indexed (with 0 chunks)
+-    assert mock_db.rpc.called
+-    
+-    await service.close()
+-
+-
+-def test_text_file_parsing_works():
+-    """Test that text files can be parsed successfully."""
+-    content = b"This is a simple text file.\nWith multiple lines.\n"
+-    
+-    parsed = parse_document("test.txt", content)
+-    
+-    assert parsed is not None
+-    assert len(parsed.blocks) > 0
+-    assert any("simple text file" in block.text for block in parsed.blocks)
+-
+-
+-def test_markdown_file_parsing_works():
+-    """Test that markdown files can be parsed successfully."""
+-    content = b"# Heading\n\nThis is a paragraph.\n\n## Subheading\n\nMore content."
+-    
+-    parsed = parse_document("test.md", content)
+-    
+-    assert parsed is not None
+-    assert len(parsed.blocks) > 0
+-    
+-    # Should have heading blocks
+-    headings = [b for b in parsed.blocks if b.kind == "heading"]
+-    assert len(headings) > 0
+diff --git a/backend/tests/test_embedding_worker.py b/backend/tests/test_embedding_worker.py
+new file mode 100644
+index 0000000..12fb526
+--- /dev/null
++++ b/backend/tests/test_embedding_worker.py
+@@ -0,0 +1,75 @@
++from unittest.mock import MagicMock
++
++import httpx
++import pytest
++
++from app.ai.embeddings import EmbeddingError, InvalidEmbeddingError, OllamaEmbeddings
++from app.ingestion.parser import parse_document
++from app.workers.embedding_worker import process_job
++
++JOB = {"id": "job-1", "attempts": 1, "document_version_id": "version-1"}
++
++
++def _embedder(handler) -> OllamaEmbeddings:
++    return OllamaEmbeddings(
++        "http://ollama.test", "m", client=httpx.Client(transport=httpx.MockTransport(handler))
++    )
++
++
++def _ok(request: httpx.Request) -> httpx.Response:
++    import json
++
++    count = len(json.loads(request.content)["input"])
++    return httpx.Response(200, json={"embeddings": [[0.1] * 768] * count})
++
++
++def _db(outcome: str, lease_held: bool = True) -> MagicMock:
++    db = MagicMock()
++    table = db.table.return_value
++    table.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [
++        {"original_filename": "a.txt", "storage_path": "p/a.txt"}
++    ]
++    heartbeat = table.update.return_value.eq.return_value.eq.return_value.eq.return_value
++    heartbeat.execute.return_value.data = [{}] if lease_held else []
++    db.storage.from_.return_value.download.return_value = b"Some approved document text."
++    db.rpc.return_value.execute.return_value.data = outcome
++    return db
++
++
++def test_chunks_are_saved_with_embeddings() -> None:
++    db = _db("indexed")
++    assert process_job(db, JOB, _embedder(_ok), parser=parse_document) == "indexed"
++    name, params = db.rpc.call_args.args
++    assert name == "complete_embed_job"
++    assert len(params["p_chunks"][0]["embedding"]) == 768
++
++
++def test_unreachable_server_is_retried_without_leaking_its_address() -> None:
++    def down(request: httpx.Request) -> httpx.Response:
++        raise httpx.ConnectError("refused http://ollama.test")
++
++    db = _db("pending")
++    assert process_job(db, JOB, _embedder(down), parser=parse_document) == "pending"
++    name, params = db.rpc.call_args.args
++    assert name == "fail_ingestion_job"
++    assert params["p_permanent"] is False
++    assert "ollama.test" not in params["p_error"]
++
++
++def test_lost_lease_writes_nothing() -> None:
++    db = _db("indexed", lease_held=False)
++    assert process_job(db, JOB, _embedder(_ok), parser=parse_document) is None
++    db.rpc.assert_not_called()
++
++
++@pytest.mark.parametrize("vectors", [[[0.1] * 5], [], [["x"] * 768]])
++def test_bad_embeddings_are_rejected(vectors) -> None:
++    embedder = _embedder(lambda _: httpx.Response(200, json={"embeddings": vectors}))
++    with pytest.raises(InvalidEmbeddingError):
++        embedder.embed_batch(["a"])
++
++
++def test_server_error_is_temporary() -> None:
++    with pytest.raises(EmbeddingError) as error:
++        _embedder(lambda _: httpx.Response(500)).embed_batch(["a"])
++    assert not isinstance(error.value, InvalidEmbeddingError)
+diff --git a/backend/tests/unit/__init__.py b/backend/tests/unit/__init__.py
+deleted file mode 100644
+index e0310a0..0000000
+--- a/backend/tests/unit/__init__.py
++++ /dev/null
+@@ -1 +0,0 @@
+-"""Unit tests."""
+diff --git a/backend/tests/unit/test_embedding_service.py b/backend/tests/unit/test_embedding_service.py
+deleted file mode 100644
+index 29593a6..0000000
+--- a/backend/tests/unit/test_embedding_service.py
++++ /dev/null
+@@ -1,209 +0,0 @@
+-"""Unit tests for embedding service with mocked Ollama."""
+-import pytest
+-from unittest.mock import Mock, AsyncMock, MagicMock
+-from app.services.embedding_service import EmbeddingService
+-from app.ingestion.chunker import Block, chunk_blocks
+-
+-
+-@pytest.mark.asyncio
+-async def test_embeddings_have_correct_dimension(mock_ollama_embeddings):
+-    """Test that embeddings have exactly 768 dimensions."""
+-    from app.ai.embeddings import OllamaEmbeddings
+-    
+-    embeddings = OllamaEmbeddings()
+-    result = await embeddings.embed_text("test text")
+-    
+-    assert len(result) == 768
+-    assert all(isinstance(v, (int, float)) for v in result)
+-
+-
+-@pytest.mark.asyncio
+-async def test_embedding_validation_accepts_valid():
+-    """Test that valid embeddings pass validation."""
+-    from app.ai.embeddings import OllamaEmbeddings
+-    
+-    embeddings = OllamaEmbeddings()
+-    valid_embedding = [0.1] * 768
+-    
+-    # Should not raise
+-    embeddings.validate_embedding(valid_embedding)
+-
+-
+-@pytest.mark.asyncio
+-async def test_embedding_validation_rejects_wrong_dimension():
+-    """Test that embeddings with wrong dimensions are rejected."""
+-    from app.ai.embeddings import OllamaEmbeddings, InvalidEmbeddingError
+-    
+-    embeddings = OllamaEmbeddings()
+-    wrong_dim = [0.1] * 512  # Wrong dimension
+-    
+-    with pytest.raises(InvalidEmbeddingError, match="dimension mismatch"):
+-        embeddings.validate_embedding(wrong_dim)
+-
+-
+-@pytest.mark.asyncio
+-async def test_embedding_validation_rejects_nan():
+-    """Test that embeddings with NaN are rejected."""
+-    from app.ai.embeddings import OllamaEmbeddings, InvalidEmbeddingError
+-    import math
+-    
+-    embeddings = OllamaEmbeddings()
+-    with_nan = [0.1] * 767 + [math.nan]
+-    
+-    with pytest.raises(InvalidEmbeddingError, match="NaN"):
+-        embeddings.validate_embedding(with_nan)
+-
+-
+-@pytest.mark.asyncio
+-async def test_embedding_validation_rejects_infinity():
+-    """Test that embeddings with infinity are rejected."""
+-    from app.ai.embeddings import OllamaEmbeddings, InvalidEmbeddingError
+-    import math
+-    
+-    embeddings = OllamaEmbeddings()
+-    with_inf = [0.1] * 767 + [math.inf]
+-    
+-    with pytest.raises(InvalidEmbeddingError, match="infinity"):
+-        embeddings.validate_embedding(with_inf)
+-
+-
+-def test_chunker_preserves_structure(sample_pdf_blocks):
+-    """Test that chunker respects document structure."""
+-    chunks = chunk_blocks(sample_pdf_blocks)
+-    
+-    # Should create chunks
+-    assert len(chunks) > 0
+-    
+-    # First chunk should include heading
+-    assert "Introduction" in chunks[0].content or "Introduction" in chunks[0].heading_path
+-    
+-    # Chunks should have page numbers
+-    assert any(chunk.page_number is not None for chunk in chunks)
+-    
+-    # Chunks should have sequential indices
+-    for i, chunk in enumerate(chunks):
+-        assert chunk.chunk_index == i
+-
+-
+-def test_chunker_handles_tables(sample_pdf_blocks):
+-    """Test that chunker doesn't split tables inappropriately."""
+-    chunks = chunk_blocks(sample_pdf_blocks)
+-    
+-    # Find chunk containing table
+-    table_chunk = next((c for c in chunks if "Column1" in c.content), None)
+-    assert table_chunk is not None
+-    
+-    # Table should be intact (has header and separator)
+-    assert "Column1" in table_chunk.content
+-    assert "Column2" in table_chunk.content
+-
+-
+-def test_embedding_text_adds_context():
+-    """Test that embedding_text() adds metadata context."""
+-    from app.ingestion.chunker import Chunk, embedding_text
+-    
+-    chunk = Chunk(
+-        chunk_index=0,
+-        content="This is the main content of the chunk.",
+-        heading_path="Introduction > Overview",
+-        page_number=5,
+-        metadata={},
+-    )
+-    
+-    result = embedding_text(chunk)
+-    
+-    # Should include prefix
+-    assert result.startswith("search_document:")
+-    
+-    # Should include heading path
+-    assert "Introduction > Overview" in result
+-    
+-    # Should include content
+-    assert "This is the main content" in result
+-
+-
+-def test_no_duplicate_chunks_on_rerun():
+-    """Test idempotency - processing same blocks returns same chunks."""
+-    from app.ingestion.chunker import Block
+-    
+-    blocks = [
+-        Block(kind="heading", text="Test", level=1, page=1),
+-        Block(kind="paragraph", text="Content", page=1),
+-    ]
+-    
+-    # Process twice
+-    chunks1 = chunk_blocks(blocks)
+-    chunks2 = chunk_blocks(blocks)
+-    
+-    # Should produce identical results
+-    assert len(chunks1) == len(chunks2)
+-    for c1, c2 in zip(chunks1, chunks2):
+-        assert c1.content == c2.content
+-        assert c1.chunk_index == c2.chunk_index
+-        assert c1.heading_path == c2.heading_path
+-
+-
+-@pytest.mark.asyncio
+-async def test_batch_embedding(mock_ollama_embeddings):
+-    """Test that batch embedding works correctly."""
+-    from app.ai.embeddings import OllamaEmbeddings
+-    
+-    embeddings = OllamaEmbeddings()
+-    texts = ["text1", "text2", "text3"]
+-    
+-    results = await embeddings.embed_batch(texts)
+-    
+-    assert len(results) == 3
+-    assert all(len(emb) == 768 for emb in results)
+-
+-
+-@pytest.mark.asyncio
+-async def test_embedding_service_generates_embeddings_for_chunks(mock_ollama_embeddings, sample_pdf_blocks):
+-    """Test that embedding service can generate embeddings for chunks."""
+-    from app.services.embedding_service import EmbeddingService
+-    
+-    # Mock database
+-    mock_db = Mock()
+-    worker_id = "test-worker"
+-    
+-    service = EmbeddingService(mock_db, worker_id)
+-    
+-    # Generate chunks
+-    chunks = chunk_blocks(sample_pdf_blocks)
+-    
+-    # Generate embeddings
+-    chunk_data = await service._generate_embeddings_for_chunks(
+-        chunks,
+-        job_id="test-job-id"
+-    )
+-    
+-    # Should have embeddings for all chunks
+-    assert len(chunk_data) == len(chunks)
+-    
+-    # Each should have chunk and embedding
+-    for chunk, embedding in chunk_data:
+-        assert chunk.content is not None
+-        assert len(embedding) == 768
+-    
+-    await service.close()
+-
+-
+-def test_chunk_indices_are_sequential(sample_pdf_blocks):
+-    """Test that chunk indices are always sequential starting from 0."""
+-    chunks = chunk_blocks(sample_pdf_blocks)
+-    
+-    for i, chunk in enumerate(chunks):
+-        assert chunk.chunk_index == i
+-
+-
+-def test_chunks_have_required_fields(sample_pdf_blocks):
+-    """Test that all chunks have required fields."""
+-    chunks = chunk_blocks(sample_pdf_blocks)
+-    
+-    for chunk in chunks:
+-        assert isinstance(chunk.chunk_index, int)
+-        assert isinstance(chunk.content, str)
+-        assert len(chunk.content) > 0
+-        assert isinstance(chunk.heading_path, str)  # Can be empty
+-        assert chunk.page_number is None or isinstance(chunk.page_number, int)
+-        assert isinstance(chunk.metadata, dict)
+diff --git a/docker-compose.yml b/docker-compose.yml
+index a5a5616..d334d56 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -68,11 +68,10 @@ services:
+       - SUPABASE_URL=${SUPABASE_URL}
+       - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
+       - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}
+-      - OLLAMA_BASE_URL=http://ollama:11434
++      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
++      - OLLAMA_EMBEDDING_MODEL=${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}
+     volumes:
+       - ./backend:/app
+-    depends_on:
+-      - ollama
+     networks:
+       - app-network
+     restart: unless-stopped
+diff --git a/supabase/migrations/20261230000000_embed_jobs.sql b/supabase/migrations/20261230000000_embed_jobs.sql
+index 8101db2..ce1afd9 100644
+--- a/supabase/migrations/20261230000000_embed_jobs.sql
++++ b/supabase/migrations/20261230000000_embed_jobs.sql
+@@ -1,421 +1,162 @@
+--- Migration: Embedding Jobs Infrastructure
+--- Creates triggers, functions, and indexes for the embedding worker pipeline
++BEGIN;
+ 
+--- Set search path for all functions in this migration
+-SET search_path TO public, extensions;
+-
+--- ============================================================================
+--- 1. Add unique index: one pending/running embed job per version
+--- ============================================================================
++-- Phase 4: embed jobs for approved document versions.
++-- Claiming, retries (3 attempts) and stale recovery reuse the Phase 3 functions
++-- claim_ingestion_job, fail_ingestion_job and recover_stuck_ingestion_jobs.
+ 
+ CREATE UNIQUE INDEX idx_ingestion_jobs_embed_active_version
+-ON ingestion_jobs (document_version_id)
+-WHERE job_type = 'embed' AND status IN ('pending', 'running');
+-
+-COMMENT ON INDEX idx_ingestion_jobs_embed_active_version IS
+-'Ensures only one active (pending or running) embed job exists per document version';
+-
++    ON public.ingestion_jobs (document_version_id)
++    WHERE job_type = 'embed' AND status IN ('pending', 'running');
+ 
+--- ============================================================================
+--- 2. Trigger: Queue embed job on document approval
+--- ============================================================================
+-
+-CREATE OR REPLACE FUNCTION queue_embed_job_on_approval()
++-- 1. Approval of the current version queues one embed job.
++CREATE FUNCTION public.queue_embed_job_on_approval()
+ RETURNS TRIGGER
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+-SET search_path = public, extensions
++SET search_path = ''
+ AS $$
+ BEGIN
+-    -- Only queue if approval decision is 'approved'
+-    IF NEW.decision = 'approved' THEN
+-        -- Get the document_id and current_version_id
+-        DECLARE
+-            v_document_id UUID;
+-            v_current_version_id UUID;
+-        BEGIN
+-            SELECT document_id INTO v_document_id
+-            FROM document_versions
+-            WHERE id = NEW.document_version_id;
+-            
+-            SELECT current_version_id INTO v_current_version_id
+-            FROM documents
+-            WHERE id = v_document_id;
+-            
+-            -- Only queue if this is the current version
+-            IF v_current_version_id = NEW.document_version_id THEN
+-                -- Insert embed job (may fail silently if unique constraint violated)
+-                INSERT INTO ingestion_jobs (
+-                    document_version_id,
+-                    job_type,
+-                    status,
+-                    attempts,
+-                    created_at
+-                )
+-                VALUES (
+-                    NEW.document_version_id,
+-                    'embed',
+-                    'pending',
+-                    0,
+-                    NOW()
+-                )
+-                ON CONFLICT DO NOTHING;  -- Ignore if active job already exists
+-                
+-                -- Update document version status
+-                UPDATE document_versions
+-                SET status = 'approved_pending_index'
+-                WHERE id = NEW.document_version_id;
+-                
+-                -- Update document status
+-                UPDATE documents
+-                SET status = 'approved_pending_index'
+-                WHERE id = v_document_id;
+-            END IF;
+-        END;
+-    END IF;
+-    
++    INSERT INTO public.ingestion_jobs (document_version_id, job_type, status)
++    SELECT NEW.document_version_id, 'embed', 'pending'
++    FROM public.documents AS d
++    WHERE d.current_version_id = NEW.document_version_id
++    ON CONFLICT DO NOTHING;
+     RETURN NEW;
+ END;
+ $$;
+ 
+-GRANT EXECUTE ON FUNCTION queue_embed_job_on_approval() TO service_role;
+-
+--- Create trigger
+ CREATE TRIGGER trigger_queue_embed_on_approval
+-    AFTER INSERT ON document_approvals
++    AFTER INSERT ON public.document_approvals
+     FOR EACH ROW
+-    EXECUTE FUNCTION queue_embed_job_on_approval();
+-
+-
+--- ============================================================================
+--- 3. Backfill: Queue embed jobs for already-approved documents
+--- ============================================================================
+-
+--- Queue jobs for documents that are approved but not yet indexed
+--- Only for current versions
+-INSERT INTO ingestion_jobs (
+-    document_version_id,
+-    job_type,
+-    status,
+-    attempts,
+-    created_at
+-)
+-SELECT 
+-    d.current_version_id,
+-    'embed',
+-    'pending',
+-    0,
+-    NOW()
+-FROM documents d
+-INNER JOIN document_versions dv ON dv.id = d.current_version_id
+-WHERE 
+-    d.status = 'approved_pending_index'
+-    AND dv.status = 'approved_pending_index'
+-    AND d.current_version_id IS NOT NULL
+-    -- Exclude if active embed job already exists
+-    AND NOT EXISTS (
+-        SELECT 1 FROM ingestion_jobs ij
+-        WHERE ij.document_version_id = d.current_version_id
+-        AND ij.job_type = 'embed'
+-        AND ij.status IN ('pending', 'running')
+-    )
++    WHEN (NEW.decision = 'approved')
++    EXECUTE FUNCTION public.queue_embed_job_on_approval();
++
++-- 2. Queue documents approved before this migration.
++INSERT INTO public.ingestion_jobs (document_version_id, job_type, status)
++SELECT d.current_version_id, 'embed', 'pending'
++FROM public.documents AS d
++JOIN public.document_versions AS v ON v.id = d.current_version_id
++WHERE d.status = 'approved_pending_index' AND v.status = 'approved_pending_index'
+ ON CONFLICT DO NOTHING;
+ 
+-
+--- ============================================================================
+--- 4. Function: Atomically replace chunks and mark indexed
+--- ============================================================================
+-
+-CREATE OR REPLACE FUNCTION replace_chunks_and_mark_indexed(
+-    p_job_id UUID,
+-    p_document_version_id UUID,
+-    p_document_id UUID,
+-    p_chunks JSONB
+-)
+-RETURNS BOOLEAN
++-- 3. Store chunks and mark indexed in one transaction. Version, document and project
++--    come from the job row, never from the caller. NULL means the lease was lost.
++CREATE FUNCTION public.complete_embed_job(p_job_id UUID, p_attempt INTEGER, p_chunks JSONB)
++RETURNS TEXT
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+-SET search_path = public, extensions
++SET search_path = public, extensions, pg_temp
+ AS $$
+ DECLARE
+-    v_job_status VARCHAR(50);
+-    v_version_status VARCHAR(50);
+-    v_current_version_id UUID;
+-    v_chunk JSONB;
++    v_version_id UUID;
++    v_doc public.documents;
++    v_version public.document_versions;
+ BEGIN
+-    -- 1. Verify job is still running
+-    SELECT status INTO v_job_status
+-    FROM ingestion_jobs
+-    WHERE id = p_job_id
++    SELECT j.document_version_id INTO v_version_id
++    FROM public.ingestion_jobs AS j
++    WHERE j.id = p_job_id AND j.job_type = 'embed'
++      AND j.status = 'running' AND j.attempts = p_attempt
+     FOR UPDATE;
+-    
+-    IF v_job_status IS NULL THEN
+-        RAISE NOTICE 'Job % not found', p_job_id;
+-        RETURN FALSE;
+-    END IF;
+-    
+-    IF v_job_status != 'running' THEN
+-        RAISE NOTICE 'Job % is not running (status: %)', p_job_id, v_job_status;
+-        RETURN FALSE;
+-    END IF;
+-    
+-    -- 2. Verify version is still current and approved
+-    SELECT dv.status, d.current_version_id
+-    INTO v_version_status, v_current_version_id
+-    FROM document_versions dv
+-    INNER JOIN documents d ON d.id = dv.document_id
+-    WHERE dv.id = p_document_version_id
+-    FOR UPDATE OF dv, d;
+-    
+-    IF v_version_status IS NULL THEN
+-        RAISE NOTICE 'Version % not found', p_document_version_id;
+-        RETURN FALSE;
++
++    IF NOT FOUND THEN
++        RETURN NULL;
+     END IF;
+-    
+-    IF v_current_version_id != p_document_version_id THEN
+-        RAISE NOTICE 'Version % is no longer current', p_document_version_id;
+-        RETURN FALSE;
++
++    SELECT d.* INTO v_doc
++    FROM public.documents AS d
++    JOIN public.document_versions AS v ON v.document_id = d.id
++    WHERE v.id = v_version_id
++    FOR UPDATE OF d;
++
++    SELECT * INTO v_version FROM public.document_versions
++    WHERE id = v_version_id FOR UPDATE;
++
++    IF v_doc.current_version_id IS DISTINCT FROM v_version_id
++       OR v_version.status <> 'approved_pending_index' THEN
++        UPDATE public.ingestion_jobs
++        SET status = 'cancelled', completed_at = now(),
++            error_message = 'Version is no longer current and approved'
++        WHERE id = p_job_id;
++        RETURN 'superseded';
+     END IF;
+-    
+-    IF v_version_status NOT IN ('approved_pending_index', 'indexing') THEN
+-        RAISE NOTICE 'Version % has wrong status: %', p_document_version_id, v_version_status;
+-        RETURN FALSE;
++
++    IF COALESCE(jsonb_array_length(p_chunks), 0) = 0 THEN
++        RAISE EXCEPTION 'No chunks to index' USING ERRCODE = '22023';
+     END IF;
+-    
+-    -- 3. Delete old chunks for this version (idempotent)
+-    DELETE FROM document_chunks
+-    WHERE document_version_id = p_document_version_id;
+-    
+-    -- 4. Insert new chunks
+-    FOR v_chunk IN SELECT * FROM jsonb_array_elements(p_chunks)
+-    LOOP
+-        INSERT INTO document_chunks (
+-            document_version_id,
+-            project_id,
+-            chunk_index,
+-            content,
+-            heading_path,
+-            page_number,
+-            metadata,
+-            embedding
+-        ) VALUES (
+-            p_document_version_id,
+-            (v_chunk->>'project_id')::UUID,
+-            (v_chunk->>'chunk_index')::INTEGER,
+-            v_chunk->>'content',
+-            v_chunk->>'heading_path',
+-            (v_chunk->>'page_number')::INTEGER,
+-            (v_chunk->'metadata')::JSONB,
+-            (v_chunk->'embedding')::VECTOR(768)
+-        );
+-    END LOOP;
+-    
+-    -- 5. Update document version status to 'indexed'
+-    UPDATE document_versions
+-    SET status = 'indexed'
+-    WHERE id = p_document_version_id;
+-    
+-    -- 6. Update document status to 'indexed'
+-    UPDATE documents
+-    SET status = 'indexed'
+-    WHERE id = p_document_id;
+-    
+-    -- 7. Mark job as completed
+-    UPDATE ingestion_jobs
+-    SET 
+-        status = 'completed',
+-        completed_at = NOW()
++
++    DELETE FROM public.document_chunks WHERE document_version_id = v_version_id;
++
++    INSERT INTO public.document_chunks
++        (document_version_id, project_id, chunk_index, content,
++         heading_path, page_number, metadata, embedding)
++    SELECT v_version_id, v_version.project_id, c.chunk_index, c.content,
++           c.heading_path, c.page_number, COALESCE(c.metadata, '{}'::jsonb),
++           (c.embedding::text)::vector(768)
++    FROM jsonb_to_recordset(p_chunks) AS c(
++        chunk_index INTEGER, content TEXT, heading_path TEXT,
++        page_number INTEGER, metadata JSONB, embedding JSONB);
++
++    UPDATE public.document_versions SET status = 'indexed' WHERE id = v_version_id;
++    UPDATE public.documents SET status = 'indexed' WHERE id = v_doc.id;
++    UPDATE public.ingestion_jobs
++    SET status = 'completed', completed_at = now(), error_message = NULL
+     WHERE id = p_job_id;
+-    
+-    RETURN TRUE;
++
++    RETURN 'indexed';
+ END;
+ $$;
+ 
+-GRANT EXECUTE ON FUNCTION replace_chunks_and_mark_indexed(UUID, UUID, UUID, JSONB) TO service_role;
+-
+-COMMENT ON FUNCTION replace_chunks_and_mark_indexed IS
+-'Atomically replaces document chunks and marks version/document as indexed. Returns false if job or version state changed.';
+-
+-
+--- ============================================================================
+--- 5. Function: Mark embedding job as failed
+--- ============================================================================
+-
+-CREATE OR REPLACE FUNCTION mark_embedding_job_failed(
+-    p_job_id UUID,
+-    p_document_version_id UUID,
+-    p_error_message TEXT
+-)
+-RETURNS BOOLEAN
++-- 4. Retry re-embeds an approved version; anything else is parsed again.
++--    Same JSONB contract as Phase 3, so existing grants are kept.
++CREATE OR REPLACE FUNCTION public.retry_document_ingestion(p_document_id UUID)
++RETURNS JSONB
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+-SET search_path = public, extensions
++SET search_path = ''
+ AS $$
+ DECLARE
+-    v_job_status VARCHAR(50);
+-    v_document_id UUID;
++    v_doc public.documents;
++    v_job_id UUID;
++    v_job_type TEXT := 'parse_and_validate';
++    v_status TEXT := 'uploaded';
+ BEGIN
+-    -- 1. Verify job is still running
+-    SELECT status INTO v_job_status
+-    FROM ingestion_jobs
+-    WHERE id = p_job_id
+-    FOR UPDATE;
+-    
+-    IF v_job_status IS NULL THEN
+-        RAISE NOTICE 'Job % not found', p_job_id;
+-        RETURN FALSE;
++    SELECT * INTO v_doc FROM public.documents WHERE id = p_document_id FOR UPDATE;
++    IF NOT FOUND THEN
++        RETURN pg_catalog.jsonb_build_object('outcome', 'not_found', 'message', 'Document not found');
+     END IF;
+-    
+-    IF v_job_status != 'running' THEN
+-        RAISE NOTICE 'Job % is not running (status: %)', p_job_id, v_job_status;
+-        RETURN FALSE;
+-    END IF;
+-    
+-    -- 2. Get document_id
+-    SELECT document_id INTO v_document_id
+-    FROM document_versions
+-    WHERE id = p_document_version_id;
+-    
+-    IF v_document_id IS NULL THEN
+-        RAISE NOTICE 'Version % not found', p_document_version_id;
+-        RETURN FALSE;
+-    END IF;
+-    
+-    -- 3. Update job status to 'failed'
+-    UPDATE ingestion_jobs
+-    SET 
+-        status = 'failed',
+-        error_message = p_error_message,
+-        completed_at = NOW()
+-    WHERE id = p_job_id;
+-    
+-    -- 4. Update version status to 'failed'
+-    UPDATE document_versions
+-    SET status = 'failed'
+-    WHERE id = p_document_version_id;
+-    
+-    -- 5. Update document status to 'failed'
+-    UPDATE documents
+-    SET status = 'failed'
+-    WHERE id = v_document_id;
+-    
+-    RETURN TRUE;
+-END;
+-$$;
+-
+-GRANT EXECUTE ON FUNCTION mark_embedding_job_failed(UUID, UUID, TEXT) TO service_role;
+ 
+-COMMENT ON FUNCTION mark_embedding_job_failed IS
+-'Marks embedding job, version, and document as failed. Returns false if job state changed.';
+-
+-
+--- ============================================================================
+--- 6. Replace retry function to queue embed jobs for approved documents
+--- ============================================================================
+-
+--- Drop old function if it exists
+-DROP FUNCTION IF EXISTS retry_document_ingestion(UUID);
+-
+--- Create new function that queues appropriate job type
+-CREATE OR REPLACE FUNCTION retry_document_ingestion(
+-    p_document_id UUID
+-)
+-RETURNS BOOLEAN
+-LANGUAGE plpgsql
+-SECURITY DEFINER
+-SET search_path = public, extensions
+-AS $$
+-DECLARE
+-    v_current_version_id UUID;
+-    v_version_status VARCHAR(50);
+-    v_job_type VARCHAR(50);
+-    v_was_approved BOOLEAN;
+-BEGIN
+-    -- Get current version and its status
+-    SELECT 
+-        d.current_version_id,
+-        dv.status
+-    INTO 
+-        v_current_version_id,
+-        v_version_status
+-    FROM documents d
+-    INNER JOIN document_versions dv ON dv.id = d.current_version_id
+-    WHERE d.id = p_document_id;
+-    
+-    IF v_current_version_id IS NULL THEN
+-        RAISE NOTICE 'Document % not found or has no current version', p_document_id;
+-        RETURN FALSE;
++    IF v_doc.current_version_id IS NULL
++       OR v_doc.status NOT IN ('failed', 'uploaded')
++       OR EXISTS (
++            SELECT 1 FROM public.ingestion_jobs
++            WHERE document_version_id = v_doc.current_version_id
++              AND status IN ('pending', 'running')) THEN
++        RETURN pg_catalog.jsonb_build_object(
++            'outcome', 'conflict', 'message', 'Document has no failed processing to retry');
+     END IF;
+-    
+-    -- Check if this version was ever approved
+-    SELECT EXISTS(
+-        SELECT 1 FROM document_approvals
+-        WHERE document_version_id = v_current_version_id
+-        AND decision = 'approved'
+-    ) INTO v_was_approved;
+-    
+-    -- Determine job type based on approval history
+-    IF v_was_approved THEN
+-        -- Document was approved but indexing failed - queue embed job
++
++    IF EXISTS (
++        SELECT 1 FROM public.document_approvals
++        WHERE document_version_id = v_doc.current_version_id AND decision = 'approved') THEN
+         v_job_type := 'embed';
+-    ELSE
+-        -- Document needs full parse and validate
+-        v_job_type := 'parse_and_validate';
+-    END IF;
+-    
+-    -- Queue job (respects unique index)
+-    INSERT INTO ingestion_jobs (
+-        document_version_id,
+-        job_type,
+-        status,
+-        attempts,
+-        created_at
+-    )
+-    VALUES (
+-        v_current_version_id,
+-        v_job_type,
+-        'pending',
+-        0,
+-        NOW()
+-    )
+-    ON CONFLICT DO NOTHING;
+-    
+-    -- Reset statuses if needed
+-    IF v_version_status = 'failed' THEN
+-        UPDATE document_versions
+-        SET status = CASE 
+-            WHEN v_job_type = 'embed' THEN 'approved_pending_index'
+-            ELSE 'uploaded'
+-        END
+-        WHERE id = v_current_version_id;
+-        
+-        UPDATE documents
+-        SET status = CASE 
+-            WHEN v_job_type = 'embed' THEN 'approved_pending_index'
+-            ELSE 'uploaded'
+-        END
+-        WHERE id = p_document_id;
++        v_status := 'approved_pending_index';
+     END IF;
+-    
+-    RETURN TRUE;
+-END;
+-$$;
+-
+-GRANT EXECUTE ON FUNCTION retry_document_ingestion(UUID) TO service_role;
+ 
+-COMMENT ON FUNCTION retry_document_ingestion IS
+-'Queues appropriate job type for retry: embed for approved docs, parse_and_validate for others';
++    UPDATE public.document_versions SET status = v_status WHERE id = v_doc.current_version_id;
++    UPDATE public.documents SET status = v_status WHERE id = p_document_id;
++    INSERT INTO public.ingestion_jobs (document_version_id, job_type, status)
++    VALUES (v_doc.current_version_id, v_job_type, 'pending')
++    RETURNING id INTO v_job_id;
+ 
++    RETURN pg_catalog.jsonb_build_object(
++        'outcome', 'ok', 'job_id', v_job_id,
++        'document_version_id', v_doc.current_version_id, 'status', v_status);
++END;
++$$;
+ 
+--- ============================================================================
+--- 7. Create HNSW index on embeddings (commented - enable when data exists)
+--- ============================================================================
+-
+--- Uncomment after embeddings are generated:
+--- CREATE INDEX idx_document_chunks_embedding_hnsw
+--- ON document_chunks
+--- USING hnsw (embedding vector_cosine_ops)
+--- WITH (m = 16, ef_construction = 64);
++-- Server-only: browsers must never be able to call these.
++REVOKE ALL ON FUNCTION public.queue_embed_job_on_approval() FROM PUBLIC, anon, authenticated;
++REVOKE ALL ON FUNCTION public.complete_embed_job(UUID, INTEGER, JSONB) FROM PUBLIC, anon, authenticated;
++GRANT EXECUTE ON FUNCTION public.complete_embed_job(UUID, INTEGER, JSONB) TO service_role;
+ 
+-COMMENT ON INDEX idx_document_chunks_embedding_hnsw IS
+-'HNSW index for fast similarity search on embeddings (cosine distance)';
++COMMIT;
+diff --git a/supabase/tests/phase4_embed_jobs.test.sql b/supabase/tests/phase4_embed_jobs.test.sql
+new file mode 100644
+index 0000000..5bcef68
+--- /dev/null
++++ b/supabase/tests/phase4_embed_jobs.test.sql
+@@ -0,0 +1,79 @@
++-- Integration assertions for migration 20261230000000_embed_jobs.sql.
++-- Run against a local Supabase Postgres instance after applying migrations.
++
++BEGIN;
++
++DO $$
++DECLARE
++    v_user UUID := gen_random_uuid();
++    v_project UUID;
++    v_doc UUID;
++    v_ver UUID;
++    v_job public.ingestion_jobs;
++    v_chunks JSONB;
++    v_fn TEXT;
++BEGIN
++    INSERT INTO auth.users (id, email) VALUES (v_user, 'embed@example.test');
++    INSERT INTO public.projects (name, slug, created_by)
++    VALUES ('Embed', 'embed-' || v_user::text, v_user) RETURNING id INTO v_project;
++    INSERT INTO public.documents (project_id, title, status, uploaded_by)
++    VALUES (v_project, 'Doc', 'pending_review', v_user) RETURNING id INTO v_doc;
++    INSERT INTO public.document_versions (document_id, original_filename, storage_path, status)
++    VALUES (v_doc, 'a.txt', v_doc::text || '/a.txt', 'pending_review') RETURNING id INTO v_ver;
++    UPDATE public.documents SET current_version_id = v_ver WHERE id = v_doc;
++
++    PERFORM public.review_document_version(v_doc, v_ver, v_user, 'approved', 'ok');
++    IF (SELECT COUNT(*) FROM public.ingestion_jobs
++        WHERE document_version_id = v_ver AND job_type = 'embed') <> 1 THEN
++        RAISE EXCEPTION 'Expected approval to queue one embed job';
++    END IF;
++
++    -- Three failed attempts fail the document.
++    FOR i IN 1..3 LOOP
++        SELECT * INTO v_job FROM public.claim_ingestion_job(3, ARRAY['embed']);
++        PERFORM public.fail_ingestion_job(v_job.id, v_job.attempts, 'down', 3, FALSE);
++    END LOOP;
++    IF (SELECT status FROM public.documents WHERE id = v_doc) <> 'failed' THEN
++        RAISE EXCEPTION 'Expected failure after three attempts';
++    END IF;
++
++    IF public.retry_document_ingestion(v_doc) ->> 'status' <> 'approved_pending_index' THEN
++        RAISE EXCEPTION 'Expected retry to re-embed the approved version';
++    END IF;
++    SELECT * INTO v_job FROM public.claim_ingestion_job(3, ARRAY['embed']);
++
++    v_chunks := jsonb_build_array(jsonb_build_object(
++        'chunk_index', 0, 'content', 'hello', 'heading_path', '', 'metadata', '{}'::jsonb,
++        'embedding', (SELECT jsonb_agg(0.1) FROM generate_series(1, 768))));
++
++    IF public.complete_embed_job(v_job.id, 99, v_chunks) IS NOT NULL THEN
++        RAISE EXCEPTION 'Expected a stale attempt to be ignored';
++    END IF;
++    IF public.complete_embed_job(v_job.id, v_job.attempts, v_chunks) <> 'indexed' THEN
++        RAISE EXCEPTION 'Expected indexed';
++    END IF;
++    IF (SELECT COUNT(*) FROM public.document_chunks
++        WHERE document_version_id = v_ver AND project_id = v_project) <> 1
++       OR (SELECT status FROM public.documents WHERE id = v_doc) <> 'indexed' THEN
++        RAISE EXCEPTION 'Expected one chunk and an indexed document';
++    END IF;
++
++    -- A version that stopped being approved is never indexed.
++    INSERT INTO public.ingestion_jobs (document_version_id, job_type, status, attempts)
++    VALUES (v_ver, 'embed', 'running', 1) RETURNING * INTO v_job;
++    IF public.complete_embed_job(v_job.id, 1, v_chunks) <> 'superseded' THEN
++        RAISE EXCEPTION 'Expected superseded';
++    END IF;
++
++    FOREACH v_fn IN ARRAY ARRAY[
++        'public.complete_embed_job(uuid,integer,jsonb)',
++        'public.retry_document_ingestion(uuid)'] LOOP
++        IF has_function_privilege('anon', v_fn, 'EXECUTE')
++           OR has_function_privilege('authenticated', v_fn, 'EXECUTE') THEN
++            RAISE EXCEPTION 'Browsers must not execute %', v_fn;
++        END IF;
++    END LOOP;
++END;
++$$;
++
++ROLLBACK;
+diff --git a/supabase/tests/test_embed_jobs_migration.sql b/supabase/tests/test_embed_jobs_migration.sql
+deleted file mode 100644
+index 3faab23..0000000
+--- a/supabase/tests/test_embed_jobs_migration.sql
++++ /dev/null
+@@ -1,245 +0,0 @@
+--- Test suite for embedding jobs migration
+--- Run these tests after applying the migration to verify correctness
+-
+-BEGIN;
+-
+--- Setup: Create test data
+-SET search_path TO public, extensions;
+-
+--- Create test user
+-INSERT INTO profiles (id, email, full_name, is_active) VALUES
+-('00000000-0000-0000-0000-000000000001', 'test@example.com', 'Test User', true);
+-
+--- Create test project
+-INSERT INTO projects (id, name, slug, description, status, created_by) VALUES
+-('10000000-0000-0000-0000-000000000001', 'Test Project', 'test-project', 'Test', 'active', '00000000-0000-0000-0000-000000000001');
+-
+--- Create test document
+-INSERT INTO documents (id, project_id, title, status, uploaded_by, current_version_id) VALUES
+-('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 'Test Doc', 'uploaded', '00000000-0000-0000-0000-000000000001', NULL);
+-
+--- Create test document version
+-INSERT INTO document_versions (id, document_id, version_number, original_filename, storage_path, mime_type, file_size, status) VALUES
+-('30000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000001', 1, 'test.pdf', 'test/test.pdf', 'application/pdf', 1000, 'uploaded');
+-
+--- Update document with current version
+-UPDATE documents SET current_version_id = '30000000-0000-0000-0000-000000000001' WHERE id = '20000000-0000-0000-0000-000000000001';
+-
+--- ============================================================================
+--- Test 1: Trigger queues embed job on approval
+--- ============================================================================
+-DO $$
+-DECLARE
+-    v_job_count INTEGER;
+-BEGIN
+-    -- Update version status to approved
+-    UPDATE document_versions SET status = 'approved_pending_index' WHERE id = '30000000-0000-0000-0000-000000000001';
+-    UPDATE documents SET status = 'approved_pending_index' WHERE id = '20000000-0000-0000-0000-000000000001';
+-    
+-    -- Insert approval (this should trigger queue_embed_job_on_approval)
+-    INSERT INTO document_approvals (document_version_id, reviewer_id, decision, reviewer_notes)
+-    VALUES ('30000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001', 'approved', 'Test approval');
+-    
+-    -- Check if embed job was created
+-    SELECT COUNT(*) INTO v_job_count
+-    FROM ingestion_jobs
+-    WHERE document_version_id = '30000000-0000-0000-0000-000000000001'
+-    AND job_type = 'embed'
+-    AND status = 'pending';
+-    
+-    IF v_job_count = 1 THEN
+-        RAISE NOTICE 'TEST 1 PASSED: Embed job queued on approval';
+-    ELSE
+-        RAISE EXCEPTION 'TEST 1 FAILED: Expected 1 embed job, found %', v_job_count;
+-    END IF;
+-END $$;
+-
+--- ============================================================================
+--- Test 2: Unique index prevents duplicate active jobs
+--- ============================================================================
+-DO $$
+-DECLARE
+-    v_insert_error BOOLEAN := FALSE;
+-BEGIN
+-    -- Try to insert another pending job for the same version
+-    BEGIN
+-        INSERT INTO ingestion_jobs (document_version_id, job_type, status, attempts)
+-        VALUES ('30000000-0000-0000-0000-000000000001', 'embed', 'pending', 0);
+-    EXCEPTION WHEN unique_violation THEN
+-        v_insert_error := TRUE;
+-    END;
+-    
+-    IF v_insert_error THEN
+-        RAISE NOTICE 'TEST 2 PASSED: Unique index prevents duplicate active jobs';
+-    ELSE
+-        RAISE EXCEPTION 'TEST 2 FAILED: Duplicate job was allowed';
+-    END IF;
+-END $$;
+-
+--- ============================================================================
+--- Test 3: Retry function queues embed job for approved failed document
+--- ============================================================================
+-DO $$
+-DECLARE
+-    v_result BOOLEAN;
+-    v_job_count INTEGER;
+-BEGIN
+-    -- Create a failed approved document
+-    INSERT INTO documents (id, project_id, title, status, uploaded_by, current_version_id) VALUES
+-    ('20000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 'Failed Doc', 'failed', '00000000-0000-0000-0000-000000000001', NULL);
+-    
+-    INSERT INTO document_versions (id, document_id, version_number, original_filename, storage_path, mime_type, file_size, status) VALUES
+-    ('30000000-0000-0000-0000-000000000002', '20000000-0000-0000-0000-000000000002', 1, 'failed.pdf', 'test/failed.pdf', 'application/pdf', 1000, 'failed');
+-    
+-    UPDATE documents SET current_version_id = '30000000-0000-0000-0000-000000000002' WHERE id = '20000000-0000-0000-0000-000000000002';
+-    
+-    -- Simulate that this was approved but embedding failed
+-    INSERT INTO document_approvals (document_version_id, reviewer_id, decision)
+-    VALUES ('30000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', 'approved');
+-    
+-    -- Call retry function
+-    SELECT retry_document_ingestion('20000000-0000-0000-0000-000000000002') INTO v_result;
+-    
+-    -- Check if embed job was created
+-    SELECT COUNT(*) INTO v_job_count
+-    FROM ingestion_jobs
+-    WHERE document_version_id = '30000000-0000-0000-0000-000000000002'
+-    AND job_type = 'embed'
+-    AND status = 'pending';
+-    
+-    IF v_result AND v_job_count = 1 THEN
+-        RAISE NOTICE 'TEST 3 PASSED: Retry queues embed job for approved failed document';
+-    ELSE
+-        RAISE EXCEPTION 'TEST 3 FAILED: Retry result=%, job_count=%', v_result, v_job_count;
+-    END IF;
+-END $$;
+-
+--- ============================================================================
+--- Test 4: replace_chunks_and_mark_indexed validates job state
+--- ============================================================================
+-DO $$
+-DECLARE
+-    v_result BOOLEAN;
+-    v_job_id UUID;
+-BEGIN
+-    -- Create a test job in running state
+-    INSERT INTO ingestion_jobs (id, document_version_id, job_type, status, attempts, started_at)
+-    VALUES (
+-        '40000000-0000-0000-0000-000000000001',
+-        '30000000-0000-0000-0000-000000000001',
+-        'embed',
+-        'running',
+-        0,
+-        NOW()
+-    )
+-    ON CONFLICT DO NOTHING
+-    RETURNING id INTO v_job_id;
+-    
+-    -- Try to mark indexed with valid job
+-    SELECT replace_chunks_and_mark_indexed(
+-        '40000000-0000-0000-0000-000000000001',
+-        '30000000-0000-0000-0000-000000000001',
+-        '20000000-0000-0000-0000-000000000001',
+-        '[]'::jsonb
+-    ) INTO v_result;
+-    
+-    IF v_result THEN
+-        RAISE NOTICE 'TEST 4 PASSED: replace_chunks_and_mark_indexed succeeds with valid job';
+-    ELSE
+-        RAISE EXCEPTION 'TEST 4 FAILED: Function returned false with valid job';
+-    END IF;
+-END $$;
+-
+--- ============================================================================
+--- Test 5: replace_chunks_and_mark_indexed rejects invalid job state
+--- ============================================================================
+-DO $$
+-DECLARE
+-    v_result BOOLEAN;
+-BEGIN
+-    -- Try with non-existent job
+-    SELECT replace_chunks_and_mark_indexed(
+-        '99999999-9999-9999-9999-999999999999',
+-        '30000000-0000-0000-0000-000000000001',
+-        '20000000-0000-0000-0000-000000000001',
+-        '[]'::jsonb
+-    ) INTO v_result;
+-    
+-    IF NOT v_result THEN
+-        RAISE NOTICE 'TEST 5 PASSED: Function rejects non-existent job';
+-    ELSE
+-        RAISE EXCEPTION 'TEST 5 FAILED: Function accepted invalid job';
+-    END IF;
+-END $$;
+-
+--- ============================================================================
+--- Test 6: mark_embedding_job_failed updates all statuses
+--- ============================================================================
+-DO $$
+-DECLARE
+-    v_result BOOLEAN;
+-    v_doc_status VARCHAR(50);
+-    v_version_status VARCHAR(50);
+-BEGIN
+-    -- Create a test job
+-    INSERT INTO documents (id, project_id, title, status, uploaded_by, current_version_id) VALUES
+-    ('20000000-0000-0000-0000-000000000003', '10000000-0000-0000-0000-000000000001', 'Fail Test', 'approved_pending_index', '00000000-0000-0000-0000-000000000001', NULL);
+-    
+-    INSERT INTO document_versions (id, document_id, version_number, original_filename, storage_path, mime_type, file_size, status) VALUES
+-    ('30000000-0000-0000-0000-000000000003', '20000000-0000-0000-0000-000000000003', 1, 'fail.pdf', 'test/fail.pdf', 'application/pdf', 1000, 'approved_pending_index');
+-    
+-    UPDATE documents SET current_version_id = '30000000-0000-0000-0000-000000000003' WHERE id = '20000000-0000-0000-0000-000000000003';
+-    
+-    INSERT INTO ingestion_jobs (id, document_version_id, job_type, status, attempts, started_at)
+-    VALUES (
+-        '40000000-0000-0000-0000-000000000003',
+-        '30000000-0000-0000-0000-000000000003',
+-        'embed',
+-        'running',
+-        0,
+-        NOW()
+-    );
+-    
+-    -- Call mark_embedding_job_failed
+-    SELECT mark_embedding_job_failed(
+-        '40000000-0000-0000-0000-000000000003',
+-        '30000000-0000-0000-0000-000000000003',
+-        'Test error'
+-    ) INTO v_result;
+-    
+-    -- Check statuses
+-    SELECT status INTO v_doc_status FROM documents WHERE id = '20000000-0000-0000-0000-000000000003';
+-    SELECT status INTO v_version_status FROM document_versions WHERE id = '30000000-0000-0000-0000-000000000003';
+-    
+-    IF v_result AND v_doc_status = 'failed' AND v_version_status = 'failed' THEN
+-        RAISE NOTICE 'TEST 6 PASSED: mark_embedding_job_failed updates all statuses';
+-    ELSE
+-        RAISE EXCEPTION 'TEST 6 FAILED: result=%, doc_status=%, version_status=%', v_result, v_doc_status, v_version_status;
+-    END IF;
+-END $$;
+-
+--- ============================================================================
+--- Test 7: Functions have correct grants and search_path
+--- ============================================================================
+-DO $$
+-DECLARE
+-    v_prosecdef BOOLEAN;
+-    v_proconfig TEXT;
+-BEGIN
+-    -- Check queue_embed_job_on_approval
+-    SELECT prosecdef, proconfig::TEXT INTO v_prosecdef, v_proconfig
+-    FROM pg_proc
+-    WHERE proname = 'queue_embed_job_on_approval';
+-    
+-    IF v_prosecdef AND v_proconfig LIKE '%search_path%' THEN
+-        RAISE NOTICE 'TEST 7 PASSED: Functions have SECURITY DEFINER and fixed search_path';
+-    ELSE
+-        RAISE EXCEPTION 'TEST 7 FAILED: Function missing security attributes';
+-    END IF;
+-END $$;
+-
+--- Cleanup
+-ROLLBACK;
+-
+--- Summary
+-SELECT 'ALL TESTS COMPLETED - Check output for PASSED/FAILED messages' AS test_summary;
