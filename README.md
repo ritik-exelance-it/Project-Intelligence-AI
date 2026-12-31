@@ -76,7 +76,7 @@ accidental writes to production databases.
 
 ### Test Modes
 
-- **Default mode**: All URLs must be localhost/127.0.0.1. All specs run, including `phase4-search.spec.ts` 
+- **Default mode**: All URLs must be localhost/127.0.0.1. All specs except `phase4-readonly.spec.ts` run, including `phase4-search.spec.ts`, 
   which writes test data. This ensures test data is created only against local instances.
 - **E2E_READONLY=1**: `SUPABASE_URL` may also be `*.supabase.co`, but `API_URL` and
   `FRONTEND_URL` must stay local. ONLY `phase4-readonly.spec.ts` runs.
@@ -87,7 +87,7 @@ against your local Supabase instance, NOT against any cloud servers.
 
 ### Environment Variables
 
-`E2E_READONLY` works only when set in the shell environment (e.g., `E2E_READONLY=1 npm test`),
+`E2E_READONLY` works only when set in the shell environment (PowerShell: `$env:E2E_READONLY='1'; npm test; Remove-Item Env:E2E_READONLY`),
 not from `.env.test` file.
 
 ### Setup for Local Testing
@@ -110,7 +110,7 @@ npm test
 
 The `env-guard.js` module ensures that:
 - API and frontend URLs are always local (prevents hitting production APIs)
-- When `E2E_READONLY` is empty or `1`, the correct test set runs
+- Each mode runs only its own tests
 - Malformed URLs like `supabase.co.evil.com` and `localhost.evil.com` are rejected
 
 ## Getting Started

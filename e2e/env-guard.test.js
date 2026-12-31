@@ -37,7 +37,7 @@ describe('isSafeCloudSupabase', () => {
   test('returns true for *.supabase.co', () => {
     assert.strictEqual(isSafeCloudSupabase('https://example-ref.supabase.co'), true);
     assert.strictEqual(isSafeCloudSupabase('https://user.supabase.co'), true);
-    assert.strictEqual(isSafeCloudSupabase('https://zhuctnxinfqrkhxqyzhb.supabase.co'), true);
+    assert.strictEqual(isSafeCloudSupabase('https://example-ref.supabase.co'), true);
   });
 
   test('returns false for localhost', () => {
