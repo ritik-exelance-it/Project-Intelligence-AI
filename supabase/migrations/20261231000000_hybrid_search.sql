@@ -1,5 +1,5 @@
 BEGIN;
-
+SELECT '[1]'::vector;
 CREATE OR REPLACE FUNCTION hybrid_search_chunks(
     p_query_text TEXT,
     p_query_embedding VECTOR(768),
