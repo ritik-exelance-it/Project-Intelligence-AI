@@ -69,6 +69,20 @@ project-intelligence-ai/
 └── docker-compose.yml # Local development setup
 ```
 
+## Search reranking (optional)
+
+Hybrid search can re-score its 20 best passages with FlashRank on the CPU.
+From `backend/`:
+
+```powershell
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe -m app.rag.rerank --download
+.\venv\Scripts\python.exe -m app.rag.compare_rerank "a question your documents answer"
+```
+
+To turn it on, set `RERANK_ENABLED=true` in `backend/.env` and restart the API.
+If the model is missing or fails, search returns its normal order.
+
 ## Getting Started
 
 ### Prerequisites

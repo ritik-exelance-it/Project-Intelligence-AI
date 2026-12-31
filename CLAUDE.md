@@ -6,8 +6,8 @@ Plan of record: docs/blueprint.md. Read only the phase you are working on.
 ## Status
 - Phase 1 database/auth, Phase 2 UI, Phase 3 ingestion/approval: built and
   live-verified at API and browser level.
-- Phase 4 chunking/retrieval: next. ingestion/chunker.py exists but is not wired in
-  and counts words, not tokens.
+- Phase 4 chunking/retrieval: built. Chunking, embedding worker, hybrid search
+  (POST /api/v1/search) and optional FlashRank reranking. Chat does not use it yet.
 - Phase 5 RAG (LangGraph, citations) and Phase 6 testing/deployment: mostly to do.
 
 ## Commands (Windows PowerShell)

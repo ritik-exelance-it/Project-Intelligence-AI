@@ -1,4 +1,5 @@
 """Application configuration."""
+from pathlib import Path
 from typing import Annotated, List
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from pydantic import Field, field_validator
@@ -43,6 +44,13 @@ class Settings(BaseSettings):
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_CHAT_MODEL: str = "llama3.1:8b"
     OLLAMA_EMBEDDING_MODEL: str = "nomic-embed-text"
+    
+    # Search reranking (download the model first, see README)
+    RERANK_ENABLED: bool = False
+    RERANK_MODEL: str = "ms-marco-MiniLM-L-12-v2"
+    RERANK_CACHE_DIR: str = str(
+        Path(__file__).resolve().parents[2] / ".cache" / "flashrank"
+    )
     
     # File Upload Configuration
     MAX_FILE_SIZE_MB: int = Field(default=50, gt=0)

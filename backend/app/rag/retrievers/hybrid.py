@@ -9,6 +9,7 @@ from supabase import Client
 
 from app.ai.embeddings import EmbeddingError, OllamaEmbeddings
 from app.core.config import settings
+from app.rag.rerank import RERANK_CANDIDATES, rerank
 
 
 @dataclass
@@ -30,6 +31,7 @@ class SearchResult:
     vector_rank: int | None
     keyword_rank: int | None
     rrf_score: float
+    rerank_score: float | None = None
 
 
 class HybridRetriever:
@@ -111,7 +113,9 @@ class HybridRetriever:
                 "p_query_embedding": query_embedding,
                 "p_project_ids": project_id_strs,
                 "p_document_ids": document_id_strs,
-                "p_match_count": limit,
+                "p_match_count": (
+                    RERANK_CANDIDATES if settings.RERANK_ENABLED else limit
+                ),
                 "p_candidate_count": candidate_count,
             },
         ).execute()
@@ -138,5 +142,8 @@ class HybridRetriever:
                     rrf_score=row["rrf_score"],
                 )
             )
-        
+
+        if settings.RERANK_ENABLED:
+            results = rerank(query, results)[:limit]
+
         return results

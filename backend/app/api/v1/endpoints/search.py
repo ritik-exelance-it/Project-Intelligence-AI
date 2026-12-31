@@ -58,6 +58,7 @@ class SearchResultResponse(BaseModel):
     vector_rank: int | None
     keyword_rank: int | None
     rrf_score: float
+    rerank_score: float | None = None
 
 
 class SearchResponse(BaseModel):
@@ -134,6 +135,7 @@ def search_documents(
                 vector_rank=r.vector_rank,
                 keyword_rank=r.keyword_rank,
                 rrf_score=r.rrf_score,
+                rerank_score=r.rerank_score,
             )
             for r in results
         ]
