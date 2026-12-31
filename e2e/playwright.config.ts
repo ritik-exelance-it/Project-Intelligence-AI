@@ -1,6 +1,7 @@
 import { defineConfig } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { getAllowedTests } from "./env-guard.js";
 
 const envTestPath = path.join(__dirname, ".env.test");
 for (const line of readFileSync(envTestPath, "utf8").split(/\r?\n/)) {
@@ -34,4 +35,10 @@ export default defineConfig({
     screenshot: "only-on-failure",
     trace: "retain-on-failure",
   },
+  projects: [
+    {
+      name: "e2e-local",
+      testMatch: getAllowedTests(),
+    },
+  ],
 });

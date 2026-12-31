@@ -64,10 +64,49 @@ project-intelligence-ai/
 ├── backend/           # FastAPI application
 ├── supabase/          # Database migrations and config
 ├── phase3_test/       # Real API Phase 3 test runner
-├── e2e/               # Playwright browser tests and Phase 3 wrapper
+├── e2e/               # Playwright browser tests
 ├── docs/              # Documentation
 └── docker-compose.yml # Local development setup
 ```
+
+## E2E Browser Tests
+
+Browser tests are located in `e2e/` and use Playwright with a safety guard to prevent
+accidental writes to production databases.
+
+### Test Modes
+
+- **Default mode**: All URLs must be localhost/127.0.0.1. All specs EXCEPT `phase4-readonly.spec.ts` run.
+  (The read-only spec uses cloud Supabase credentials and must be excluded from local mode)
+- **E2E_READONLY=1**: `SUPABASE_URL` may also be `*.supabase.co`, but `API_URL` and
+  `FRONTEND_URL` must stay local. ONLY `phase4-readonly.spec.ts` runs.
+- **Other E2E_READONLY values**: Tests are disabled (error).
+
+### Setup for Local Testing
+
+1. Create `e2e/.env.test` from `e2e/.env.test.example`
+2. Ensure all URLs point to local development:
+   - `SUPABASE_URL=http://127.0.0.1:54321`
+   - `API_URL=http://127.0.0.1:8000`
+   - `FRONTEND_URL=http://127.0.0.1:3000`
+3. **IMPORTANT**: The API and workers must ALSO be started against local Supabase.
+   They must not point to any cloud servers.
+4. Start the API and workers as described in `e2e/README.md`.
+
+### Running Tests
+
+```bash
+cd e2e
+npm test
+```
+
+### Safety Guarantee
+
+The `env-guard.js` module ensures that:
+- API and frontend URLs are always local (prevents hitting production APIs)
+- When `E2E_READONLY` is empty or `1`, the correct test set runs
+- The write-heavy `phase4-search.spec.ts` is excluded from default mode
+- Malformed URLs like `supabase.co.evil.com` and `localhost.evil.com` are rejected
 
 ## Getting Started
 
