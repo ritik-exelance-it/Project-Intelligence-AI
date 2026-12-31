@@ -45,6 +45,35 @@ class Settings(BaseSettings):
     OLLAMA_CHAT_MODEL: str = "llama3.1:8b"
     OLLAMA_EMBEDDING_MODEL: str = "nomic-embed-text"
     
+    # RAG Configuration
+    FLASHRANK_RELEVANCE_CUTOFF: float = Field(
+        default=0.5, 
+        ge=0.0, 
+        le=1.0, 
+        description="FlashRank score threshold - adjust based on query performance"
+    )
+    RAG_MAX_CHUNKS_FOR_CONTEXT: int = Field(default=5, ge=1, le=20)
+    RAG_CHAT_HISTORY_MESSAGES: int = Field(default=5, ge=0, le=50)
+    RAG_CHUNKS_PER_PROJECT: int = Field(
+        default=10,
+        ge=1,
+        le=50,
+        description="Max candidates per project for all_projects searches"
+    )
+    RAG_MAX_TOTAL_CANDIDATES: int = Field(
+        default=50,
+        ge=1,
+        le=200,
+        description="Total candidate cap across all projects before reranking"
+    )
+    RAG_PROJECT_CONCURRENCY: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        description="Max concurrent project retrievals"
+    )
+    FLASHRANK_MODEL: str = "ms-marco-MiniLM-L-12-v2"
+    
     # Search reranking (download the model first, see README)
     RERANK_ENABLED: bool = False
     RERANK_MODEL: str = "ms-marco-MiniLM-L-12-v2"
