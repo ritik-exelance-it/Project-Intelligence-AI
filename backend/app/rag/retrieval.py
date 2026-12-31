@@ -1,24 +1,24 @@
-"""Enhanced retrieval with FlashRank reranking and relevance filtering."""
+"""Enhanced retrieval with multi-project support and optional reranking."""
 from __future__ import annotations
 
 import asyncio
-import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
-from flashrank import Ranker, RerankRequest
 from supabase import Client
 
 from app.ai.embeddings import EmbeddingError, OllamaEmbeddings
 from app.core.config import settings
+from app.core.logging import get_logger
+from app.rag.rerank import rerank as rerank_results
 from app.rag.retrievers.hybrid import HybridRetriever, SearchResult
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 @dataclass
 class RerankedResult:
-    """Search result with FlashRank score."""
+    """Search result with optional rerank score and relevance filtering."""
     
     # Original search result fields
     chunk_id: str
@@ -37,15 +37,14 @@ class RerankedResult:
     keyword_rank: int | None
     rrf_score: float
     
-    # Reranking score
-    flashrank_score: float
+    # Reranking score (None if reranking disabled or unavailable)
+    rerank_score: float | None
     original_index: int  # Position in retrieved list (for citation numbering)
     
     @classmethod
     def from_search_result(
         cls, 
         result: SearchResult, 
-        flashrank_score: float,
         original_index: int,
     ) -> "RerankedResult":
         """Convert SearchResult to RerankedResult."""
@@ -65,19 +64,18 @@ class RerankedResult:
             vector_rank=result.vector_rank,
             keyword_rank=result.keyword_rank,
             rrf_score=result.rrf_score,
-            flashrank_score=flashrank_score,
+            rerank_score=result.rerank_score,  # From rerank.py if available
             original_index=original_index,
         )
 
 
 class EnhancedRetriever:
-    """Retriever with FlashRank reranking and multi-project support."""
+    """Retriever with multi-project support and optional reranking."""
     
     def __init__(
         self,
         db: Client,
         embeddings: OllamaEmbeddings | None = None,
-        ranker: Ranker | None = None,
     ) -> None:
         """
         Initialize enhanced retriever.
@@ -85,12 +83,9 @@ class EnhancedRetriever:
         Args:
             db: Supabase client (sync)
             embeddings: Ollama embeddings client
-            ranker: FlashRank ranker (creates if None)
         """
         self.db = db
         self.hybrid_retriever = HybridRetriever(db, embeddings)
-        self._owns_ranker = ranker is None
-        self.ranker = ranker or Ranker(model_name=settings.FLASHRANK_MODEL)
     
     def close(self) -> None:
         """Clean up resources."""
@@ -101,70 +96,110 @@ class EnhancedRetriever:
         query: str,
         project_ids: list[str] | None = None,
         limit: int = 5,
+        relevance_cutoff: float | None = None,
     ) -> list[RerankedResult]:
         """
-        Retrieve chunks and rerank with FlashRank.
+        Retrieve chunks with optional reranking and relevance filtering.
         
         Strategy:
+        - Embed query once
         - Single project: One hybrid search
         - Multiple projects: Search each project separately for balance
-        - Apply candidate caps to prevent overwhelming reranker
-        - Rerank combined results with FlashRank
+        - Merge results with round-robin truncation
+        - Rerank once if enabled (via rerank.py)
+        - Apply relevance cutoff
         
         Args:
             query: User query
-            project_ids: Project UUIDs to search (None = all active projects)
-            limit: Final result limit after reranking
+            project_ids: Project UUIDs to search
+                - None = all active projects
+                - [] = no projects (returns [])
+            limit: Final result limit after filtering
+            relevance_cutoff: Min rerank score (falls back to rrf_score if no reranking)
         
         Returns:
-            Reranked results with flashrank_score, in descending score order
+            Filtered results with rerank_score (if reranking enabled), 
+            in descending score order
             
-        Behavior with many projects:
-        - With 10 projects, RAG_CHUNKS_PER_PROJECT=10: Retrieves 100 candidates
-        - RAG_MAX_TOTAL_CANDIDATES=50: Truncates to first 50 by RRF score
-        - Reranks those 50, returns top 'limit'
-        - Project order affects truncation - projects retrieved first get priority
-        
-        Note: Uses sync Supabase client via asyncio.to_thread for I/O
+        Raises:
+            ValueError: If project_ids=None and loading active projects fails
+            EmbeddingError: If query embedding fails
+            ValueError: If all project searches fail
         """
-        if project_ids is None or len(project_ids) == 0:
-            # All active projects - load them first
-            project_ids = await self._get_active_project_ids()
-        
-        if len(project_ids) == 0:
-            logger.info("retrieve_no_projects_found", extra={"query_length": len(query)})
+        # Handle empty project list
+        if project_ids is not None and len(project_ids) == 0:
+            logger.info("retrieve_empty_project_list")
             return []
         
-        # Retrieve candidates
+        # Load active projects if needed
+        if project_ids is None:
+            project_ids = await self._get_active_project_ids()
+            if len(project_ids) == 0:
+                raise ValueError("No active projects found")
+        
+        # Embed query once
+        query_embedding = await self._embed_query(query)
+        
+        # Retrieve from all projects
         if len(project_ids) == 1:
             candidates = await self._retrieve_single_project(
                 query, 
+                query_embedding,
                 project_ids[0],
-                limit=settings.RAG_MAX_TOTAL_CANDIDATES,
             )
         else:
             candidates = await self._retrieve_multi_project(
                 query,
+                query_embedding,
                 project_ids,
             )
         
         if not candidates:
-            logger.info(
-                "retrieve_no_candidates_found",
-                extra={"query_length": len(query), "project_count": len(project_ids)},
-            )
-            return []
+            raise ValueError(f"All searches failed for {len(project_ids)} project(s)")
         
-        # Rerank with FlashRank
-        reranked = await self._rerank_chunks(query, candidates)
+        # Rerank once with existing rerank.py
+        if settings.RERANK_ENABLED:
+            reranked_candidates = await asyncio.to_thread(
+                rerank_results, query, candidates
+            )
+        else:
+            reranked_candidates = candidates
+        
+        # Build RerankedResult objects
+        results = [
+            RerankedResult.from_search_result(r, i)
+            for i, r in enumerate(reranked_candidates)
+        ]
+        
+        # Apply relevance cutoff
+        if relevance_cutoff is not None:
+            results = self._apply_cutoff(results, relevance_cutoff)
+        
+        # Log scores for tuning (no document content)
+        self._log_scores(query, results)
         
         # Return top limit
-        return reranked[:limit]
+        return results[:limit]
+    
+    async def _embed_query(self, query: str) -> list[float]:
+        """Embed query once for reuse across all project searches."""
+        def _embed():
+            prefixed_query = f"search_query: {query}"
+            return self.hybrid_retriever.embeddings.embed_batch([prefixed_query])[0]
+        
+        try:
+            return await asyncio.to_thread(_embed)
+        except EmbeddingError:
+            logger.error("query_embedding_failed", exc_info=True)
+            raise
     
     async def _get_active_project_ids(self) -> list[str]:
-        """Load all active project IDs for the current user."""
-        # Note: User filtering should happen at caller level
-        # This gets all active projects - caller filters by user access
+        """
+        Load all active project IDs.
+        
+        Raises:
+            ValueError: If query fails
+        """
         def _query():
             result = (
                 self.db.table("projects")
@@ -176,127 +211,120 @@ class EnhancedRetriever:
         
         try:
             return await asyncio.to_thread(_query)
-        except Exception as e:
-            logger.warning("failed_to_load_active_projects", exc_info=True)
-            return []
+        except Exception:
+            logger.error("failed_to_load_active_projects", exc_info=True)
+            raise ValueError("Failed to load active projects") from None
     
     async def _retrieve_single_project(
         self,
         query: str,
+        query_embedding: list[float],
         project_id: str,
-        limit: int,
     ) -> list[SearchResult]:
-        """Retrieve from a single project."""
+        """Retrieve from a single project using pre-computed embedding."""
         def _search():
             return self.hybrid_retriever.search(
                 query,
                 project_ids=[project_id],
-                limit=limit,
-                candidate_count=limit * 2,  # Hybrid search candidates
+                limit=settings.RAG_MAX_TOTAL_CANDIDATES,
+                candidate_count=settings.RAG_MAX_TOTAL_CANDIDATES * 2,
+                query_embedding=query_embedding,
             )
         
         try:
             results = await asyncio.to_thread(_search)
             logger.info(
                 "retrieve_single_project_success",
-                extra={
-                    "project_id": project_id,
-                    "query_length": len(query),
-                    "result_count": len(results),
-                },
+                project_id=project_id,
+                query_length=len(query),
+                result_count=len(results),
             )
             return results
-        except EmbeddingError as e:
+        except EmbeddingError:
             logger.error("retrieve_embedding_failed", exc_info=True)
             raise
+        except Exception:
+            logger.error("retrieve_search_failed", project_id=project_id, exc_info=True)
+            raise ValueError(f"Search failed for project {project_id}") from None
     
     async def _retrieve_multi_project(
         self,
         query: str,
+        query_embedding: list[float],
         project_ids: list[str],
     ) -> list[SearchResult]:
         """
         Retrieve from multiple projects with balanced allocation.
         
-        Embeds query once, then searches each project separately to prevent
-        one project from crowding out others. Respects concurrency and total caps.
+        Uses pre-computed query_embedding for all searches.
+        Searches projects concurrently with limits.
+        Merges with round-robin truncation.
+        
+        Raises:
+            ValueError: If all project searches fail
         """
         chunks_per_project = settings.RAG_CHUNKS_PER_PROJECT
         max_total = settings.RAG_MAX_TOTAL_CANDIDATES
         max_concurrent = settings.RAG_PROJECT_CONCURRENCY
         
-        # Embed query once
-        def _embed():
-            prefixed_query = f"search_query: {query}"
-            return self.hybrid_retriever.embeddings.embed_batch([prefixed_query])[0]
-        
-        try:
-            query_embedding = await asyncio.to_thread(_embed)
-        except EmbeddingError as e:
-            logger.error("multi_project_embedding_failed", exc_info=True)
-            raise
-        
-        # Search each project
-        async def _search_project(pid: str) -> list[SearchResult]:
+        # Search each project concurrently
+        async def _search_project(pid: str) -> tuple[str, list[SearchResult] | None]:
             def _search():
-                # Use pre-computed embedding by passing to RPC directly
-                # For now, hybrid_retriever.search generates new embedding
-                # TODO: Optimize to reuse embedding
                 return self.hybrid_retriever.search(
                     query,
                     project_ids=[pid],
                     limit=chunks_per_project,
                     candidate_count=chunks_per_project * 2,
+                    query_embedding=query_embedding,
                 )
-            return await asyncio.to_thread(_search)
+            
+            try:
+                results = await asyncio.to_thread(_search)
+                return (pid, results)
+            except Exception:
+                logger.warning("project_search_failed", project_id=pid, exc_info=True)
+                return (pid, None)
         
-        # Limit concurrency with semaphore
+        # Execute searches with concurrency limit
         semaphore = asyncio.Semaphore(max_concurrent)
         
-        async def _search_with_limit(pid: str) -> list[SearchResult]:
+        async def _bounded_search(pid: str):
             async with semaphore:
                 return await _search_project(pid)
         
-        # Execute searches
-        tasks = [_search_with_limit(pid) for pid in project_ids]
-        results_per_project = await asyncio.gather(*tasks, return_exceptions=True)
+        search_results = await asyncio.gather(
+            *[_bounded_search(pid) for pid in project_ids]
+        )
         
         # Collect successful results
         all_candidates: list[SearchResult] = []
-        failed_projects = 0
+        failed_count = 0
         
-        for pid, result in zip(project_ids, results_per_project):
-            if isinstance(result, Exception):
-                logger.warning(
-                    "multi_project_search_failed_for_project",
-                    extra={"project_id": pid},
-                    exc_info=result,
-                )
-                failed_projects += 1
+        for pid, result in search_results:
+            if result is None:
+                failed_count += 1
             else:
                 all_candidates.extend(result)
         
+        if not all_candidates:
+            raise ValueError(f"All {len(project_ids)} project searches failed")
+        
         logger.info(
             "retrieve_multi_project_complete",
-            extra={
-                "query_length": len(query),
-                "project_count": len(project_ids),
-                "failed_count": failed_projects,
-                "total_candidates": len(all_candidates),
-            },
+            query_length=len(query),
+            project_count=len(project_ids),
+            failed_count=failed_count,
+            total_candidates=len(all_candidates),
         )
         
-        # Round-robin selection: take top N from each project in turn
-        # This ensures every project is represented, not just the highest RRF scores
+        # Round-robin truncation for balanced representation
         truncated = self._round_robin_truncate(all_candidates, max_total)
         
         if len(all_candidates) > max_total:
             logger.info(
                 "candidates_truncated",
-                extra={
-                    "original_count": len(all_candidates),
-                    "truncated_to": max_total,
-                },
+                original_count=len(all_candidates),
+                truncated_to=max_total,
             )
         
         return truncated
@@ -307,17 +335,10 @@ class EnhancedRetriever:
         max_total: int,
     ) -> list[SearchResult]:
         """
-        Truncate candidates using round-robin selection by project.
+        Truncate candidates with round-robin project selection.
         
-        Takes top-ranked candidate from each project in turn until reaching max_total.
-        Ensures all projects are represented even with many candidates.
-        
-        Args:
-            candidates: All retrieved candidates
-            max_total: Maximum candidates to keep
-            
-        Returns:
-            Truncated list with balanced project representation
+        Ensures every project is represented by selecting top-ranked
+        chunk from each project in rotation.
         """
         if len(candidates) <= max_total:
             return candidates
@@ -344,113 +365,65 @@ class EnhancedRetriever:
             any_added = False
             for _ in range(len(project_ids)):
                 pid = project_ids[project_idx]
+                project_idx = (project_idx + 1) % len(project_ids)
+                
                 if by_project[pid]:
                     selected.append(by_project[pid].pop(0))
                     any_added = True
                     if len(selected) >= max_total:
                         break
-                project_idx = (project_idx + 1) % len(project_ids)
             
-            # Stop if no project has candidates left
+            # All projects exhausted
             if not any_added:
                 break
         
         return selected
     
-    async def _rerank_chunks(
+    def _apply_cutoff(
         self,
-        query: str,
-        candidates: list[SearchResult],
+        results: list[RerankedResult],
+        cutoff: float,
     ) -> list[RerankedResult]:
         """
-        Rerank candidates with FlashRank.
+        Apply relevance cutoff threshold to rerank scores only.
         
-        Returns results in descending FlashRank score order, preserving
-        original_index for citation numbering.
+        If reranking is disabled or unavailable (no rerank_score),
+        returns all results in retrieval order without filtering.
         """
-        if not candidates:
-            return []
+        # Only filter when we have rerank scores
+        if not results or results[0].rerank_score is None:
+            return results
         
-        # Prepare passages for FlashRank
-        # Include project name with content for better ranking context
-        passages = [
-            {
-                "id": i,
-                "text": f"Project: {c.project_name}\n{c.content}",
-                "meta": {"original_index": i},
-            }
-            for i, c in enumerate(candidates)
-        ]
+        filtered = []
+        for r in results:
+            if r.rerank_score is not None and r.rerank_score >= cutoff:
+                filtered.append(r)
         
-        # Rerank (CPU-bound, run in thread)
-        def _rerank():
-            rerank_request = RerankRequest(query=query, passages=passages)
-            return self.ranker.rerank(rerank_request)
-        
-        reranked_passages = await asyncio.to_thread(_rerank)
-        
-        # Build RerankedResult objects
-        reranked_results: list[RerankedResult] = []
-        for passage in reranked_passages:
-            original_idx = passage["meta"]["original_index"]
-            original_result = candidates[original_idx]
-            
-            reranked_results.append(
-                RerankedResult.from_search_result(
-                    original_result,
-                    flashrank_score=passage["score"],
-                    original_index=original_idx,
-                )
+        if len(filtered) < len(results):
+            logger.info(
+                "results_filtered_by_cutoff",
+                original_count=len(results),
+                filtered_count=len(filtered),
+                cutoff=cutoff,
             )
         
-        # Log scores for tuning (no document content)
+        return filtered
+    
+    def _log_scores(self, query: str, results: list[RerankedResult]) -> None:
+        """Log scores for tuning (no document content)."""
         logger.info(
-            "flashrank_scores_logged",
-            extra={
-                "query_length": len(query),
-                "result_count": len(reranked_results),
-                "scores": [
-                    {
-                        "flashrank_score": r.flashrank_score,
-                        "rrf_score": r.rrf_score,
-                        "project_id": r.project_id,
-                        "document_id": r.document_id,
-                        "chunk_id": r.chunk_id,
-                    }
-                    for r in reranked_results
-                ],
-            },
+            "retrieval_scores_logged",
+            query_length=len(query),
+            result_count=len(results),
+            reranking_enabled=settings.RERANK_ENABLED,
+            scores=[
+                {
+                    "rerank_score": r.rerank_score,
+                    "rrf_score": r.rrf_score,
+                    "project_id": r.project_id,
+                    "document_id": r.document_id,
+                    "chunk_id": r.chunk_id,
+                }
+                for r in results
+            ],
         )
-        
-        return reranked_results
-
-
-async def filter_by_relevance(
-    chunks: list[RerankedResult],
-    cutoff: float | None = None,
-) -> list[RerankedResult]:
-    """
-    Filter chunks by FlashRank score threshold.
-    
-    Args:
-        chunks: Reranked results
-        cutoff: Minimum FlashRank score (uses config default if None)
-    
-    Returns:
-        Chunks above threshold, in original order
-    """
-    threshold = cutoff if cutoff is not None else settings.FLASHRANK_RELEVANCE_CUTOFF
-    
-    relevant = [c for c in chunks if c.flashrank_score >= threshold]
-    
-    logger.info(
-        "relevance_filter_applied",
-        extra={
-            "input_count": len(chunks),
-            "output_count": len(relevant),
-            "cutoff": threshold,
-            "dropped_count": len(chunks) - len(relevant),
-        },
-    )
-    
-    return relevant

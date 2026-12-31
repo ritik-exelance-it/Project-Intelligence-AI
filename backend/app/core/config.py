@@ -46,12 +46,6 @@ class Settings(BaseSettings):
     OLLAMA_EMBEDDING_MODEL: str = "nomic-embed-text"
     
     # RAG Configuration
-    FLASHRANK_RELEVANCE_CUTOFF: float = Field(
-        default=0.5, 
-        ge=0.0, 
-        le=1.0, 
-        description="FlashRank score threshold - adjust based on query performance"
-    )
     RAG_MAX_CHUNKS_FOR_CONTEXT: int = Field(default=5, ge=1, le=20)
     RAG_CHAT_HISTORY_MESSAGES: int = Field(default=5, ge=0, le=50)
     RAG_CHUNKS_PER_PROJECT: int = Field(
@@ -72,13 +66,18 @@ class Settings(BaseSettings):
         le=10,
         description="Max concurrent project retrievals"
     )
-    FLASHRANK_MODEL: str = "ms-marco-MiniLM-L-12-v2"
     
     # Search reranking (download the model first, see README)
     RERANK_ENABLED: bool = False
     RERANK_MODEL: str = "ms-marco-MiniLM-L-12-v2"
     RERANK_CACHE_DIR: str = str(
         Path(__file__).resolve().parents[2] / ".cache" / "flashrank"
+    )
+    RERANK_RELEVANCE_CUTOFF: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description="Minimum rerank score threshold (only applied when reranking enabled)",
     )
     
     # File Upload Configuration

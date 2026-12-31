@@ -70,6 +70,7 @@ class HybridRetriever:
         document_ids: list[UUID] | None = None,
         limit: int = 10,
         candidate_count: int = 40,
+        query_embedding: list[float] | None = None,
     ) -> list[SearchResult]:
         """
         Execute hybrid search.
@@ -80,6 +81,7 @@ class HybridRetriever:
             document_ids: Optional list of document UUIDs to filter
             limit: Maximum results to return (1-20)
             candidate_count: Candidate pool size for each search type (1-100)
+            query_embedding: Optional pre-computed query embedding (saves re-embedding)
         
         Returns:
             List of search results sorted by RRF score
@@ -87,11 +89,11 @@ class HybridRetriever:
         Raises:
             EmbeddingError: If embedding generation fails
         """
-        # Prepend search prefix before embedding
-        prefixed_query = f"search_query: {query}"
-        
-        # Generate query embedding
-        query_embedding = self.embeddings.embed_batch([prefixed_query])[0]
+        # Generate or use provided embedding
+        if query_embedding is None:
+            # Prepend search prefix before embedding
+            prefixed_query = f"search_query: {query}"
+            query_embedding = self.embeddings.embed_batch([prefixed_query])[0]
         
         # Convert UUIDs to strings for RPC call
         project_id_strs = (

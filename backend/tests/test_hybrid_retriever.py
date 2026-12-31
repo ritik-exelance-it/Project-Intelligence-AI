@@ -215,3 +215,22 @@ def test_search_with_empty_results(mock_db, mock_embeddings):
     results = retriever.search("nonexistent query")
     
     assert results == []
+
+
+def test_search_with_precomputed_embedding_skips_embed(mock_db, mock_embeddings):
+    """Search with query_embedding parameter should not call embed_batch."""
+    mock_db.rpc.return_value.execute.return_value.data = []
+    
+    retriever = HybridRetriever(mock_db, embeddings=mock_embeddings)
+    precomputed_embedding = [0.1] * 384
+    
+    retriever.search("test query", query_embedding=precomputed_embedding)
+    
+    # embed_batch should NOT be called when embedding is provided
+    mock_embeddings.embed_batch.assert_not_called()
+    
+    # Verify RPC was called with the provided embedding
+    mock_db.rpc.assert_called_once()
+    call_kwargs = mock_db.rpc.call_args[0][1]  # Second positional arg is the params dict
+    assert call_kwargs["p_query_embedding"] == precomputed_embedding
+
