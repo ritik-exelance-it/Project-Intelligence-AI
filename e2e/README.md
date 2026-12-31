@@ -1,88 +1,52 @@
-# E2E local setup
+# E2E Browser Tests
 
-These tests are local-only. The global setup refuses any Supabase/API/frontend URL that does not use localhost or 127.0.0.1.
+Browser tests are located in `tests/` and use Playwright with a safety guard to prevent
+accidental writes to production databases.
 
-## Create test users
+## Test Modes
 
-Create two users in local Supabase:
+- **Default mode**: All URLs must be localhost/127.0.0.1. All specs run, including `phase4-search.spec.ts` 
+  which writes test data. This ensures test data is created only against local instances.
+- **E2E_READONLY=1**: `SUPABASE_URL` may also be `*.supabase.co`, but `API_URL` and `FRONTEND_URL` must stay local. 
+  ONLY `phase4-readonly.spec.ts` runs.
+- **Other E2E_READONLY values**: Tests are disabled (error).
 
-- `TEST_ADMIN_EMAIL` / `TEST_ADMIN_PASSWORD` with profile role `admin`
-- `TEST_USER_EMAIL` / `TEST_USER_PASSWORD` with profile role `user`
+**Important**: When running in default mode, the API and workers must ALSO be started
+against your local Supabase instance, NOT against any cloud servers.
 
-Use Supabase Studio local Auth users, then set `public.profiles.role` in local SQL.
+## Environment Variables
 
-## Local environment
+`E2E_READONLY` works only when set in the shell environment (e.g., `E2E_READONLY=1 npm test`),
+not from `.env.test` file.
 
-Copy `.env.test.example` to `.env.test` and fill local placeholders.
+## Setup for Local Testing
 
-Never print `.env.test` or any keys.
+1. Create `e2e/.env.test` from `e2e/.env.test.example`
+2. Ensure all URLs point to local development:
+   - `SUPABASE_URL=http://127.0.0.1:54321`
+   - `API_URL=http://127.0.0.1:8000`
+   - `FRONTEND_URL=http://127.0.0.1:3000`
+3. The tests also require the backend API and workers running against local Supabase.
 
-## Start local services
-
-PowerShell exact commands:
-
-```powershell
-npx supabase start
-curl.exe http://192.168.41.84:11434/api/tags
-```
-
-On the Ubuntu Ollama server, start Ollama with:
+## Running Tests
 
 ```bash
-ollama serve
-```
-
-API:
-
-```powershell
-$env:SUPABASE_URL='http://127.0.0.1:54321'
-$env:SUPABASE_SERVICE_ROLE_KEY='<local service-role key from npx supabase status>'
-$env:SUPABASE_ANON_KEY='<local anon key from npx supabase status>'
-$env:SUPABASE_JWKS_URL='http://127.0.0.1:54321/auth/v1/.well-known/jwks.json'
-$env:SUPABASE_AUTH_ISSUER='http://127.0.0.1:54321/auth/v1'
-$env:OLLAMA_BASE_URL='http://192.168.41.84:11434'
-$env:OLLAMA_EMBEDDING_MODEL='nomic-embed-text'
-Set-Location backend
-.\venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
-
-Frontend:
-
-```powershell
-$env:NEXT_PUBLIC_SUPABASE_URL='http://127.0.0.1:54321'
-$env:NEXT_PUBLIC_SUPABASE_ANON_KEY='<local anon key>'
-$env:NEXT_PUBLIC_API_URL='http://127.0.0.1:8000'
-Set-Location frontend
-npm run dev
-```
-
-Ingestion worker:
-
-```powershell
-$env:SUPABASE_URL='http://127.0.0.1:54321'
-$env:SUPABASE_SERVICE_ROLE_KEY='<local service-role key>'
-$env:SUPABASE_ANON_KEY='<local anon key>'
-$env:OLLAMA_BASE_URL='http://192.168.41.84:11434'
-Set-Location backend
-.\venv\Scripts\python.exe -m app.workers.ingestion_worker
-```
-
-Embedding worker:
-
-```powershell
-$env:SUPABASE_URL='http://127.0.0.1:54321'
-$env:SUPABASE_SERVICE_ROLE_KEY='<local service-role key>'
-$env:SUPABASE_ANON_KEY='<local anon key>'
-$env:OLLAMA_BASE_URL='http://192.168.41.84:11434'
-$env:OLLAMA_EMBEDDING_MODEL='nomic-embed-text'
-Set-Location backend
-.\venv\Scripts\python.exe -m app.workers.embedding_worker
-```
-
-## Run
-
-From `e2e/`:
-
-```powershell
+cd e2e
 npm test
 ```
+
+## Safety Guarantee
+
+The `env-guard.js` module ensures that:
+- API and frontend URLs are always local (prevents hitting production APIs)
+- When `E2E_READONLY` is empty or `1`, the correct test set runs
+- Malformed URLs like `supabase.co.evil.com` and `localhost.evil.com` are rejected
+
+## Available Tests
+
+### Default Mode (E2E_READONLY empty or unset)
+- `phase1-3.spec.ts` - Core functionality tests
+- `phase4-search.spec.ts` - Search functionality tests (writes test data, requires local API/Workers)
+
+### E2E_READONLY=1 Mode
+- `phase4-readonly.spec.ts` - Read-only search tests against cloud Supabase

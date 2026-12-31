@@ -16,8 +16,8 @@ const E2E_READONLY = process.env.E2E_READONLY;
 
 function isValidLocalhost(url) {
   try {
-    const hostname = new URL(url).hostname;
-    return hostname === 'localhost' || hostname === '127.0.0.1';
+    const parsed = new URL(url);
+    return (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') && parsed.protocol === 'http:';
   } catch {
     return false;
   }
@@ -25,8 +25,11 @@ function isValidLocalhost(url) {
 
 function isSafeCloudSupabase(url) {
   try {
-    const hostname = new URL(url).hostname;
-    return hostname === 'supabase.co' || hostname.endsWith('.supabase.co');
+    const parsed = new URL(url);
+    const hostname = parsed.hostname;
+    const isSupabaseCo = hostname === 'supabase.co' || hostname.endsWith('.supabase.co');
+    const isHttps = parsed.protocol === 'https:';
+    return isSupabaseCo && isHttps;
   } catch {
     return false;
   }
@@ -35,7 +38,8 @@ function isSafeCloudSupabase(url) {
 function validateLocalUrl(name, value) {
   if (!value) throw new Error(`${name} is required`);
   if (!isValidLocalhost(value)) {
-    const hostname = new URL(value).hostname;
+    const parsed = new URL(value);
+    const hostname = parsed.hostname;
     throw new Error(`${name} must be localhost or 127.0.0.1, got ${hostname}`);
   }
   return value.replace(/\/$/, '');
@@ -49,8 +53,18 @@ function validateSupabaseUrl(value) {
   if (E2E_READONLY === '1' && isSafeCloudSupabase(value)) {
     return value.replace(/\/$/, '');
   }
-  const hostname = new URL(value).hostname;
-  throw new Error(`SUPABASE_URL must be localhost or 127.0.0.1${E2E_READONLY === '1' ? ', or *.supabase.co' : ''}, got ${hostname}`);
+  const parsed = new URL(value);
+  const hostname = parsed.hostname;
+  const isSupabaseCo = hostname === 'supabase.co' || hostname.endsWith('.supabase.co');
+  if (isSupabaseCo) {
+    if (parsed.protocol !== 'https:') {
+      throw new Error(`SUPABASE_URL for *.supabase.co must use HTTPS, got ${parsed.protocol}`);
+    }
+    if (E2E_READONLY !== '1') {
+      throw new Error(`SUPABASE_URL must be localhost or 127.0.0.1, got ${hostname}`);
+    }
+  }
+  throw new Error(`SUPABASE_URL must be localhost or 127.0.0.1${E2E_READONLY === '1' ? ', or https://*.supabase.co' : ''}, got ${hostname}`);
 }
 
 function getAllowedTests() {
