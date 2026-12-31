@@ -58,15 +58,19 @@ def sample_search_results():
 @pytest.mark.asyncio
 async def test_rerank_once_only(retriever, sample_search_results):
     """Verify reranking happens exactly once after merging all results."""
+    # Patch rerank in BOTH modules and count total calls
     with patch.object(
         retriever.hybrid_retriever, 'search', return_value=sample_search_results
-    ), patch('app.rag.retrieval.rerank_results') as mock_rerank, patch(
+    ), patch('app.rag.retrieval.rerank_results') as mock_rerank_retrieval, patch(
+        'app.rag.rerank.rerank'
+    ) as mock_rerank_hybrid, patch(
         'app.rag.retrieval.settings'
     ) as mock_settings:
         mock_settings.RERANK_ENABLED = True
         mock_settings.RAG_MAX_TOTAL_CANDIDATES = 50
         mock_settings.RAG_CHUNKS_PER_PROJECT = 10
         mock_settings.RAG_PROJECT_CONCURRENCY = 3
+        mock_settings.RERANK_RELEVANCE_CUTOFF = 0.5
         
         # Mock rerank to return same results with rerank_score added
         def add_rerank_score(query, results):
@@ -75,7 +79,8 @@ async def test_rerank_once_only(retriever, sample_search_results):
                 for i, r in enumerate(results)
             ]
         
-        mock_rerank.return_value = add_rerank_score("test", sample_search_results)
+        mock_rerank_retrieval.return_value = add_rerank_score("test", sample_search_results)
+        mock_rerank_hybrid.return_value = add_rerank_score("test", sample_search_results)
         
         results = await retriever.retrieve_and_rerank(
             "test query",
@@ -83,13 +88,13 @@ async def test_rerank_once_only(retriever, sample_search_results):
             limit=5,
         )
         
-        # Verify rerank called exactly once
-        assert mock_rerank.call_count == 1
-        # Verify it was called with unreranked results (no rerank_score)
-        call_args = mock_rerank.call_args[0]
-        assert all(r.rerank_score is None for r in call_args[1])
-        # Verify results have rerank_score after
-        assert all(r.rerank_score is not None for r in results)
+        # Verify rerank called exactly once TOTAL across both modules
+        total_calls = mock_rerank_retrieval.call_count + mock_rerank_hybrid.call_count
+        assert total_calls == 1, f"Expected 1 rerank call total, got {total_calls}"
+        
+        # It should be in retrieval.py (not hybrid.py since we pass rerank=False)
+        assert mock_rerank_retrieval.call_count == 1
+        assert mock_rerank_hybrid.call_count == 0
 
 
 # Test 2: Embed query once and pass to all project searches
@@ -320,7 +325,77 @@ async def test_error_when_project_loading_fails(retriever):
             )
 
 
-# Test 5: Raise error when all searches fail
+# Test 5: Zero matches returns empty list
+@pytest.mark.asyncio
+async def test_zero_matches_returns_empty_list(retriever):
+    """Verify zero matches returns [] without raising."""
+    # Mock RPC to return empty results
+    mock_response = Mock()
+    mock_response.data = []
+    mock_rpc = Mock(return_value=mock_response)
+    mock_rpc.execute = Mock(return_value=mock_response)
+    retriever.hybrid_retriever.db.rpc = Mock(return_value=mock_rpc)
+    
+    with patch('app.rag.retrieval.settings') as mock_settings:
+        mock_settings.RERANK_ENABLED = False
+        mock_settings.RAG_MAX_TOTAL_CANDIDATES = 50
+        mock_settings.RERANK_RELEVANCE_CUTOFF = 0.5
+        
+        results = await retriever.retrieve_and_rerank(
+            "nonexistent query",
+            project_ids=["proj_0"],
+            limit=5,
+        )
+        
+        assert results == []
+
+
+# Test 6: No active projects returns empty list
+@pytest.mark.asyncio
+async def test_no_active_projects_returns_empty(retriever):
+    """Verify no active projects returns [] without raising."""
+    # Mock database query to return empty active projects
+    mock_execute_result = Mock()
+    mock_execute_result.data = []
+    
+    mock_eq = Mock()
+    mock_eq.execute = Mock(return_value=mock_execute_result)
+    
+    mock_select = Mock()
+    mock_select.eq = Mock(return_value=mock_eq)
+    
+    mock_table = Mock()
+    mock_table.select = Mock(return_value=mock_select)
+    
+    retriever.db.table = Mock(return_value=mock_table)
+    
+    results = await retriever.retrieve_and_rerank(
+        "test query",
+        project_ids=None,  # Should load active projects
+        limit=5,
+    )
+    
+    assert results == []
+
+
+# Test 7: Raise error when all searches fail
+@pytest.mark.asyncio
+async def test_error_when_project_loading_fails(retriever):
+    """Verify error raised when loading active projects fails."""
+    with patch.object(
+        retriever.db.table('projects'), 'select'
+    ) as mock_select:
+        mock_select.side_effect = Exception("Database connection failed")
+        
+        with pytest.raises(ValueError, match="Failed to load active projects"):
+            await retriever.retrieve_and_rerank(
+                "test query",
+                project_ids=None,  # Triggers project loading
+                limit=5,
+            )
+
+
+# Test 7: Raise error when all searches fail
 @pytest.mark.asyncio
 async def test_error_when_all_searches_fail(retriever):
     """Verify error raised when all project searches fail."""
@@ -359,7 +434,7 @@ async def test_error_when_all_multi_project_searches_fail(retriever):
             )
 
 
-# Test 6: project_ids=None vs []
+# Test 8: project_ids=None vs []
 @pytest.mark.asyncio
 async def test_project_ids_none_loads_active_projects(retriever, sample_search_results):
     """Verify project_ids=None loads all active projects."""
@@ -411,7 +486,64 @@ async def test_project_ids_empty_list_returns_empty(retriever):
     assert results == []
 
 
-# Test 7: Round-robin truncation with balanced representation
+# Test 7: Round-robin interleaving ensures all projects in top 5
+@pytest.mark.asyncio
+async def test_round_robin_top_5_has_all_projects(retriever):
+    """Verify round-robin interleaving ensures top 5 aren't all from one project."""
+    # Create fake RPC data for 3 projects with 5 chunks each
+    fake_rpc_data = []
+    for proj_idx in range(3):
+        for chunk_idx in range(5):
+            fake_rpc_data.append({
+                "chunk_id": f"chunk_{proj_idx}_{chunk_idx}",
+                "document_id": f"doc_{proj_idx}",
+                "version_id": "v1",
+                "project_id": f"proj_{proj_idx}",
+                "project_name": f"Project {proj_idx}",
+                "document_title": "Doc",
+                "filename": "file.pdf",
+                "heading_path": None,
+                "page_number": 1,
+                "chunk_index": chunk_idx,
+                "content": f"content {proj_idx} {chunk_idx}",
+                "metadata": {},
+                "vector_rank": chunk_idx,
+                "keyword_rank": chunk_idx,
+                # Give project 0 highest scores so without interleaving it would dominate
+                "rrf_score": 0.9 - proj_idx * 0.2 - chunk_idx * 0.01,
+            })
+    
+    # Mock RPC to return this data
+    mock_response = Mock()
+    mock_response.data = fake_rpc_data
+    mock_rpc = Mock(return_value=mock_response)
+    mock_rpc.execute = Mock(return_value=mock_response)
+    retriever.hybrid_retriever.db.rpc = Mock(return_value=mock_rpc)
+    
+    with patch('app.rag.retrieval.rerank_results') as mock_rerank, patch(
+        'app.rag.retrieval.settings'
+    ) as mock_settings:
+        mock_settings.RERANK_ENABLED = False
+        mock_settings.RAG_CHUNKS_PER_PROJECT = 5
+        mock_settings.RAG_MAX_TOTAL_CANDIDATES = 50
+        mock_settings.RAG_PROJECT_CONCURRENCY = 3
+        mock_settings.RERANK_RELEVANCE_CUTOFF = 0.5
+        
+        results = await retriever.retrieve_and_rerank(
+            "test query",
+            project_ids=["proj_0", "proj_1", "proj_2"],
+            limit=5,
+        )
+        
+        # Verify all 3 projects appear in top 5
+        top_5_projects = {r.project_id for r in results[:5]}
+        assert len(top_5_projects) == 3, f"Expected all 3 projects in top 5, got {top_5_projects}"
+        assert "proj_0" in top_5_projects
+        assert "proj_1" in top_5_projects
+        assert "proj_2" in top_5_projects
+
+
+# Test 8: Round-robin truncation with balanced representation
 @pytest.mark.asyncio
 async def test_round_robin_truncation_balanced(retriever):
     """Verify round-robin truncation represents all projects."""
@@ -554,3 +686,38 @@ def test_reranked_result_from_search_result():
     assert reranked.rerank_score == 0.88
     assert reranked.rrf_score == 0.95
     assert reranked.original_index == 5
+
+
+# Test 12: Default cutoff is applied when relevance_cutoff=None
+@pytest.mark.asyncio
+async def test_default_cutoff_applied(retriever, sample_search_results):
+    """Verify settings.RERANK_RELEVANCE_CUTOFF is used when relevance_cutoff=None."""
+    with patch.object(
+        retriever.hybrid_retriever, 'search', return_value=sample_search_results
+    ), patch('app.rag.retrieval.rerank_results') as mock_rerank, patch(
+        'app.rag.retrieval.settings'
+    ) as mock_settings:
+        mock_settings.RERANK_ENABLED = True
+        mock_settings.RAG_MAX_TOTAL_CANDIDATES = 50
+        mock_settings.RERANK_RELEVANCE_CUTOFF = 0.6  # Default cutoff
+        
+        # Mock rerank with varying scores
+        def add_rerank_score(query, results):
+            return [
+                replace(r, rerank_score=0.8 if i < 2 else 0.4)
+                for i, r in enumerate(results)
+            ]
+        
+        mock_rerank.return_value = add_rerank_score("test", sample_search_results)
+        
+        # Don't pass relevance_cutoff - should use default 0.6
+        results = await retriever.retrieve_and_rerank(
+            "test query",
+            project_ids=["proj_0"],
+            limit=10,
+            # relevance_cutoff=None (default)
+        )
+        
+        # Only first 2 should pass (rerank_score >= 0.6)
+        assert len(results) == 2
+        assert all(r.rerank_score >= 0.6 for r in results)

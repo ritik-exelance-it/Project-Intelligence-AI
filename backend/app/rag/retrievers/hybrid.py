@@ -71,6 +71,7 @@ class HybridRetriever:
         limit: int = 10,
         candidate_count: int = 40,
         query_embedding: list[float] | None = None,
+        rerank: bool = True,
     ) -> list[SearchResult]:
         """
         Execute hybrid search.
@@ -82,9 +83,10 @@ class HybridRetriever:
             limit: Maximum results to return (1-20)
             candidate_count: Candidate pool size for each search type (1-100)
             query_embedding: Optional pre-computed query embedding (saves re-embedding)
+            rerank: Whether to rerank results (default True)
         
         Returns:
-            List of search results sorted by RRF score
+            List of search results sorted by RRF score (or rerank score if rerank=True)
             
         Raises:
             EmbeddingError: If embedding generation fails
@@ -107,6 +109,12 @@ class HybridRetriever:
             else None
         )
         
+        # Determine match count based on reranking
+        if rerank and settings.RERANK_ENABLED:
+            match_count = RERANK_CANDIDATES
+        else:
+            match_count = limit
+        
         # Call hybrid search RPC
         response = self.db.rpc(
             "hybrid_search_chunks",
@@ -115,9 +123,7 @@ class HybridRetriever:
                 "p_query_embedding": query_embedding,
                 "p_project_ids": project_id_strs,
                 "p_document_ids": document_id_strs,
-                "p_match_count": (
-                    RERANK_CANDIDATES if settings.RERANK_ENABLED else limit
-                ),
+                "p_match_count": match_count,
                 "p_candidate_count": candidate_count,
             },
         ).execute()
@@ -145,7 +151,8 @@ class HybridRetriever:
                 )
             )
 
-        if settings.RERANK_ENABLED:
-            results = rerank(query, results)[:limit]
+        if rerank and settings.RERANK_ENABLED:
+            from app.rag.rerank import rerank as rerank_results
+            results = rerank_results(query, results)[:limit]
 
         return results

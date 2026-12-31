@@ -133,9 +133,16 @@ class EnhancedRetriever:
         
         # Load active projects if needed
         if project_ids is None:
-            project_ids = await self._get_active_project_ids()
+            try:
+                project_ids = await self._get_active_project_ids()
+            except ValueError:
+                # Failed to load - raise the error
+                raise
+            
             if len(project_ids) == 0:
-                raise ValueError("No active projects found")
+                # No active projects - return empty, don't raise
+                logger.info("retrieve_no_active_projects")
+                return []
         
         # Embed query once
         query_embedding = await self._embed_query(query)
@@ -155,7 +162,13 @@ class EnhancedRetriever:
             )
         
         if not candidates:
-            raise ValueError(f"All searches failed for {len(project_ids)} project(s)")
+            # Zero matches - return empty, don't raise
+            logger.info(
+                "retrieve_no_matches",
+                query_length=len(query),
+                project_count=len(project_ids),
+            )
+            return []
         
         # Rerank once with existing rerank.py
         if settings.RERANK_ENABLED:
@@ -171,9 +184,13 @@ class EnhancedRetriever:
             for i, r in enumerate(reranked_candidates)
         ]
         
-        # Apply relevance cutoff
-        if relevance_cutoff is not None:
-            results = self._apply_cutoff(results, relevance_cutoff)
+        # Apply relevance cutoff (use default if not provided)
+        cutoff_threshold = (
+            relevance_cutoff 
+            if relevance_cutoff is not None 
+            else settings.RERANK_RELEVANCE_CUTOFF
+        )
+        results = self._apply_cutoff(results, cutoff_threshold)
         
         # Log scores for tuning (no document content)
         self._log_scores(query, results)
@@ -229,6 +246,7 @@ class EnhancedRetriever:
                 limit=settings.RAG_MAX_TOTAL_CANDIDATES,
                 candidate_count=settings.RAG_MAX_TOTAL_CANDIDATES * 2,
                 query_embedding=query_embedding,
+                rerank=False,  # Will rerank after merging all projects
             )
         
         try:
@@ -276,6 +294,7 @@ class EnhancedRetriever:
                     limit=chunks_per_project,
                     candidate_count=chunks_per_project * 2,
                     query_embedding=query_embedding,
+                    rerank=False,  # Will rerank after merging all projects
                 )
             
             try:
@@ -306,7 +325,8 @@ class EnhancedRetriever:
             else:
                 all_candidates.extend(result)
         
-        if not all_candidates:
+        # Only raise if ALL searches failed (not just zero matches)
+        if failed_count == len(project_ids):
             raise ValueError(f"All {len(project_ids)} project searches failed")
         
         logger.info(
@@ -317,17 +337,59 @@ class EnhancedRetriever:
             total_candidates=len(all_candidates),
         )
         
-        # Round-robin truncation for balanced representation
-        truncated = self._round_robin_truncate(all_candidates, max_total)
+        # Always round-robin interleave by rank for balanced representation
+        # This ensures top 5 aren't all from one project
+        interleaved = self._round_robin_interleave(all_candidates)
         
-        if len(all_candidates) > max_total:
+        # Then truncate if over cap
+        if len(interleaved) > max_total:
+            truncated = interleaved[:max_total]
             logger.info(
                 "candidates_truncated",
-                original_count=len(all_candidates),
+                original_count=len(interleaved),
                 truncated_to=max_total,
             )
+        else:
+            truncated = interleaved
         
         return truncated
+    
+    def _round_robin_interleave(
+        self,
+        candidates: list[SearchResult],
+    ) -> list[SearchResult]:
+        """
+        Interleave candidates round-robin by project rank.
+        
+        Always interleaves to ensure balanced representation,
+        so top 5 aren't all from one project.
+        """
+        if len(candidates) <= 1:
+            return candidates
+        
+        # Group by project, keeping original RRF order within each project
+        by_project: dict[str, list[SearchResult]] = {}
+        for candidate in candidates:
+            pid = candidate.project_id
+            if pid not in by_project:
+                by_project[pid] = []
+            by_project[pid].append(candidate)
+        
+        # Sort each project's candidates by RRF score
+        for pid in by_project:
+            by_project[pid].sort(key=lambda c: c.rrf_score, reverse=True)
+        
+        # Round-robin selection
+        interleaved: list[SearchResult] = []
+        project_ids = list(by_project.keys())
+        
+        # Keep rotating until all candidates are taken
+        while any(by_project.values()):
+            for pid in project_ids:
+                if by_project[pid]:
+                    interleaved.append(by_project[pid].pop(0))
+        
+        return interleaved
     
     def _round_robin_truncate(
         self,
@@ -337,8 +399,8 @@ class EnhancedRetriever:
         """
         Truncate candidates with round-robin project selection.
         
-        Ensures every project is represented by selecting top-ranked
-        chunk from each project in rotation.
+        DEPRECATED: Use _round_robin_interleave instead.
+        Kept for compatibility but no longer used.
         """
         if len(candidates) <= max_total:
             return candidates
