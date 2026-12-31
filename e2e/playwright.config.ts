@@ -8,7 +8,18 @@ for (const line of readFileSync(envTestPath, "utf8").split(/\r?\n/)) {
   if (match) process.env[match[1]] = match[2].replace(/^["']|["']$/g, "");
 }
 
+const configuredSupabaseHost = (() => {
+  try {
+    return new URL(process.env.SUPABASE_URL ?? "").hostname;
+  } catch {
+    return "";
+  }
+})();
+
+process.env.CONFIGURED_SUPABASE_HOST = configuredSupabaseHost;
+
 export default defineConfig({
+  globalSetup: "./global.setup.ts",
   testDir: "./tests",
   timeout: 120_000,
   expect: { timeout: 15_000 },
@@ -17,7 +28,7 @@ export default defineConfig({
   reporter: [["list"], ["html", { open: "never", outputFolder: "report" }]],
   outputDir: "results",
   use: {
-    baseURL: "http://127.0.0.1:3000",
+    baseURL: process.env.FRONTEND_URL ?? "http://127.0.0.1:3000",
     browserName: "chromium",
     headless: true,
     screenshot: "only-on-failure",
