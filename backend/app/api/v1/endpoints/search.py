@@ -97,9 +97,9 @@ def search_documents(
             headers={"Retry-After": str(retry_after)},
         )
     
+    retriever = HybridRetriever(db, timeout=15.0)
     try:
         # Execute search
-        retriever = HybridRetriever(db, timeout=15.0)
         results = retriever.search(
             query=request.query,
             project_ids=request.project_ids,
@@ -148,9 +148,22 @@ def search_documents(
         logger.error(
             "search_embedding_failed",
             user_id=current_user.user_id,
-            error=str(e),
+            error_type=type(e).__name__,
         )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Search service temporarily unavailable",
         ) from e
+    except Exception as e:
+        logger.error(
+            "search_database_failed",
+            user_id=current_user.user_id,
+            error_type=type(e).__name__,
+            error_code=getattr(e, "code", None),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Search service temporarily unavailable",
+        ) from e
+    finally:
+        retriever.close()

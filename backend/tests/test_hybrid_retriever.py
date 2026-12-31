@@ -200,6 +200,13 @@ def test_search_sets_timeout(mock_db, mock_embeddings):
     assert mock_embeddings.client.timeout == 15.0
 
 
+def test_close_does_not_close_injected_embeddings(mock_db, mock_embeddings):
+    """Injected shared embeddings should remain open."""
+    retriever = HybridRetriever(mock_db, embeddings=mock_embeddings)
+    retriever.close()
+    mock_embeddings.close.assert_not_called()
+
+
 def test_search_with_empty_results(mock_db, mock_embeddings):
     """Search should handle empty result sets."""
     mock_db.rpc.return_value.execute.return_value.data = []

@@ -357,33 +357,38 @@ SELECT ok(
 );
 SELECT ok(
     (
-        SELECT COUNT(*) >= 0
+        SELECT COUNT(*) = 4
         FROM hybrid_search_chunks(
             'completely unrelated query that will not match keywords',
             tests.make_embedding(1), NULL, NULL, 10, 40
         )
+        WHERE vector_rank IS NOT NULL
+          AND keyword_rank IS NULL
     ),
-    'vector-only search completes'
+    'vector-only search returns four vector-ranked results'
 );
 SELECT ok(
     (
-        SELECT COUNT(*) >= 0
+        SELECT COUNT(*) > 0
         FROM hybrid_search_chunks(
             'What''s the best approach?', tests.make_embedding(1),
             NULL, NULL, 10, 40
         )
+        WHERE content ILIKE '%best approach%'
     ),
-    'punctuation query completes'
+    'punctuation query finds the best-approach chunk'
 );
 SELECT ok(
     (
-        SELECT COUNT(*) >= 0
+        SELECT COUNT(*) = 4
         FROM hybrid_search_chunks(
             'zyxwvutsrqponmlkjihgfedcba', tests.make_embedding(1),
             NULL, NULL, 10, 40
         )
+        WHERE vector_rank IS NOT NULL
+          AND keyword_rank IS NULL
     ),
-    'zero-match query completes'
+    'zero-match query returns four vector-only results'
 );
 SELECT ok(
     (

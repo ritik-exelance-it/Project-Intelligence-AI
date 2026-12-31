@@ -32,6 +32,7 @@ class _FakeSearchDB:
             "empty-results-user": {"id": "empty-results-user", "email": "empty-results-user@example.test", "is_active": True, "role": "user"},
         }
         self.rpc_response: list[dict[str, Any]] = []
+        self.rpc_error: Exception | None = None
     
     def table(self, name: str) -> Any:
         """Return a mock table that handles profile lookups."""
@@ -69,6 +70,8 @@ class _FakeSearchDB:
         """Mock RPC call."""
         mock = Mock()
         mock.execute.return_value = SimpleNamespace(data=self.rpc_response)
+        if self.rpc_error is not None:
+            mock.execute.side_effect = self.rpc_error
         return mock
 
 
@@ -279,6 +282,55 @@ def test_search_returns_503_on_embedding_error(mock_embeddings_class, search_env
     assert response.status_code == 503
     body = response.json()
     assert "unavailable" in body["detail"].lower()
+
+
+@patch("app.api.v1.endpoints.search.logger.error")
+@patch("app.rag.retrievers.hybrid.OllamaEmbeddings")
+def test_search_returns_503_on_database_error(
+    mock_embeddings_class,
+    mock_logger_error,
+    search_env,
+):
+    """Database/RPC errors should return a safe 503 without logging secrets."""
+    mock_embeddings = Mock()
+    mock_embeddings.embed_batch.return_value = [[0.1] * 768]
+    mock_embeddings.client = Mock()
+    mock_embeddings.client.timeout = 15.0
+    mock_embeddings_class.return_value = mock_embeddings
+    search_env.db.rpc_error = RuntimeError("secret-db-url-token")
+
+    response = client.post(
+        "/api/v1/search",
+        json={"query": "test query"},
+        headers=search_env.make_headers("user-1"),
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Search service temporarily unavailable"}
+    mock_logger_error.assert_called_once()
+    logged = mock_logger_error.call_args.kwargs
+    assert logged["error_type"] == "RuntimeError"
+    assert "secret-db-url-token" not in str(logged)
+
+
+@patch("app.rag.retrievers.hybrid.OllamaEmbeddings")
+def test_search_closes_owned_embedding_client(mock_embeddings_class, search_env):
+    """A per-search embedding client should be closed after the request."""
+    mock_embeddings = Mock()
+    mock_embeddings.embed_batch.return_value = [[0.1] * 768]
+    mock_embeddings.client = Mock()
+    mock_embeddings.client.timeout = 15.0
+    mock_embeddings_class.return_value = mock_embeddings
+    search_env.db.rpc_response = []
+
+    response = client.post(
+        "/api/v1/search",
+        json={"query": "test query"},
+        headers=search_env.make_headers("user-1"),
+    )
+
+    assert response.status_code == 200
+    mock_embeddings.close.assert_called_once_with()
 
 
 @patch("app.rag.retrievers.hybrid.OllamaEmbeddings")

@@ -50,10 +50,16 @@ class HybridRetriever:
             timeout: Embedding request timeout in seconds (default 15s for search)
         """
         self.db = db
+        self._owns_embeddings = embeddings is None
         self.embeddings = embeddings or OllamaEmbeddings()
         self.timeout = timeout
         # Override timeout for search queries
         self.embeddings.client.timeout = timeout
+
+    def close(self) -> None:
+        """Close the embedding client when this retriever created it."""
+        if self._owns_embeddings:
+            self.embeddings.close()
     
     def search(
         self,
