@@ -34,6 +34,7 @@ DECLARE
     v_match_count INT;
     v_candidate_count INT;
     v_keyword_query TSQUERY;
+    v_document_version_ids UUID[];
 BEGIN
     v_match_count := GREATEST(1, LEAST(p_match_count, 20));
     v_candidate_count := GREATEST(1, LEAST(p_candidate_count, 100));
@@ -42,6 +43,12 @@ BEGIN
         '&',
         '|'
     )::TSQUERY;
+    IF p_document_ids IS NOT NULL THEN
+        SELECT array_agg(dv.id)
+        INTO v_document_version_ids
+        FROM document_versions dv
+        WHERE dv.document_id = ANY(p_document_ids);
+    END IF;
 
     RETURN QUERY
     WITH vector_search AS (
@@ -49,17 +56,17 @@ BEGIN
             dc.id,
             ROW_NUMBER() OVER (ORDER BY dc.embedding <=> p_query_embedding)::INT AS rank
         FROM document_chunks dc
-        INNER JOIN document_versions dv ON dc.document_version_id = dv.id
-        INNER JOIN documents d ON dv.document_id = d.id
-        INNER JOIN projects p ON dc.project_id = p.id
         WHERE
-            dv.id = d.current_version_id
-            AND d.status = 'indexed'
-            AND dv.status = 'indexed'
-            AND p.status = 'active'
-            AND dc.embedding IS NOT NULL
+            dc.embedding IS NOT NULL
+            AND dc.project_status = 'active'
+            AND dc.document_status = 'indexed'
+            AND dc.version_status = 'indexed'
+            AND dc.is_current
             AND (p_project_ids IS NULL OR dc.project_id = ANY(p_project_ids))
-            AND (p_document_ids IS NULL OR d.id = ANY(p_document_ids))
+            AND (
+                p_document_ids IS NULL
+                OR dc.document_version_id = ANY(v_document_version_ids)
+            )
         ORDER BY dc.embedding <=> p_query_embedding
         LIMIT v_candidate_count
     ),
@@ -70,17 +77,17 @@ BEGIN
                 ORDER BY ts_rank_cd(dc.content_tsv, v_keyword_query) DESC
             )::INT AS rank
         FROM document_chunks dc
-        INNER JOIN document_versions dv ON dc.document_version_id = dv.id
-        INNER JOIN documents d ON dv.document_id = d.id
-        INNER JOIN projects p ON dc.project_id = p.id
         WHERE
-            dv.id = d.current_version_id
-            AND d.status = 'indexed'
-            AND dv.status = 'indexed'
-            AND p.status = 'active'
-            AND dc.embedding IS NOT NULL
+            dc.embedding IS NOT NULL
+            AND dc.project_status = 'active'
+            AND dc.document_status = 'indexed'
+            AND dc.version_status = 'indexed'
+            AND dc.is_current
             AND (p_project_ids IS NULL OR dc.project_id = ANY(p_project_ids))
-            AND (p_document_ids IS NULL OR d.id = ANY(p_document_ids))
+            AND (
+                p_document_ids IS NULL
+                OR dc.document_version_id = ANY(v_document_version_ids)
+            )
             AND dc.content_tsv @@ v_keyword_query
         ORDER BY ts_rank_cd(dc.content_tsv, v_keyword_query) DESC
         LIMIT v_candidate_count
